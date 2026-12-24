@@ -145,12 +145,12 @@ On high-refresh-rate mobile displays (OnePlus Pad 3 at `144 Hz`, or `120 Hz` / `
 
 | Detected Panel Rate | Performance Mode Target | Quality Mode Target |
 |---|---|---|
-| **144 Hz** (Pad 3 max) | `divisor = 2` (**72 fps**, 13.89 ms) if sustained; else `divisor = 3` (**48 fps**, 20.83 ms) | `divisor = 4` (**36 fps**, 27.78 ms) if sustained; else `divisor = 6` (**24 fps**) or `5` (**28.8 fps**) |
+| **144 Hz** (Pad 3 max) | `divisor = 2` (**72 fps**, 13.89 ms) if sustained; else `divisor = 3` (**48 fps**, 20.83 ms) | `divisor = 4` (**36 fps**, 27.78 ms) → `divisor = 5` (**28.8 fps**, 34.72 ms) → `divisor = 6` (**24 fps**, 41.67 ms) **last resort only, flagged as FAILURE of the 30 fps target** |
 | **120 Hz** | `divisor = 2` (**60 fps**, 16.67 ms); fallback `divisor = 3` (**40 fps**) | `divisor = 4` (**30 fps**, 33.33 ms) |
 | **90 Hz** | `divisor = 2` (**45 fps**, 22.22 ms) or `1` if light | `divisor = 3` (**30 fps**, 33.33 ms) |
 | **60 Hz** | `divisor = 1` (**60 fps**, 16.67 ms) | `divisor = 2` (**30 fps**, 33.33 ms) |
 
-3. **Sustained Pacing Governor:** Uses a rolling 3-second p90 frame-time window (never single spikes) to step divisor up/down with hysteresis (≥3 s to step down, ≥10 s sustained headroom to step up) and always displays the **real** active target and measured fps in the benchmark/telemetry report.
+3. **Sustained Pacing Governor:** Uses a rolling 3-second p90 frame-time window (never single spikes) to step divisor up/down with hysteresis (≥3 s to step down, ≥10 s sustained headroom to step up) and always displays the **real** active target and measured fps in the benchmark/telemetry report (explicitly flagging Quality Mode `24 fps` fallback as a failure of the 30 fps target).
 
 ---
 
@@ -173,7 +173,11 @@ On high-refresh-rate mobile displays (OnePlus Pad 3 at `144 Hz`, or `120 Hz` / `
 
 Built in **Phase 1** and maintained through Phase 10:
 
-1. **90-Second Benchmark:** Deterministic spline camera/player route traversing (a) West boardwalk lake overview, (b) Dense shoreline forest walk, (c) Main building interior walkthrough (great room → library → gallery), (d) High drone orbit at 75 m altitude. Runs Performance Mode then Quality Mode automatically, collecting: average FPS, 1% low FPS, GPU time per pass (via `GPUTimer` when `timestamp-query` is supported), CPU frame time, active internal resolution & DRS range, measured refresh rate & pacing divisor, JS/GPU memory estimates, draw calls, triangles, adapter info, and any errors — presented with a single large **"نسخ التقرير" (Copy Report)** button.
-2. **10-Minute Endurance Test:** Loops the same 90 s route for 10 minutes to expose Snapdragon 8 Elite thermal throttling, reporting Minute 1 vs Minute 10 FPS, 1% low, GPU ms, and DRS scale.
+1. **90-Second Benchmark (Reported Separately for Simple Terrain and Labelled Synthetic Stress Scene in Phase 1):**
+   - Deterministic spline camera/player route traversing four zones: (a) Lake overview, (b) Dense foliage/forest walk, (c) Interior enclosure walkthrough, (d) High drone orbit.
+   - **Simple Terrain Benchmark:** Measures the baseline Phase 1 walking terrain in both Performance and Quality modes.
+   - **Labelled Synthetic Stress Scene Benchmark (Phase 1 budget proxy before final assets exist):** Approximates the final Section 9 budgets per mode — main-view triangles (`~1.15M` Perf / `~2.40M` Qual), draw calls (`~245` Perf / `~390` Qual), layered alpha-tested swaying foliage clusters, active CSM shadow cascades (3 Perf / 4 Qual), active planar reflection pass (`REFLECTION_LAYER` with hardware `clip-distances` / reflection-only material variants), and `TAAUNode` resolve — and measures **TAAU at both `1.0×` native output (`3392×2400`) and `0.75×` output (`2544×1800`)** so Adreno 830 fill-rate is quantified before choosing any trade-off.
+   - Reports average FPS, 1% low FPS, GPU time per pass (via `GPUTimer` when `timestamp-query` is supported), CPU frame time, internal resolution & output scale, detected refresh rate & pacing divisor (explicitly flagging Quality 24 fps as a target failure), **main / shadow / reflection triangles listed separately**, draw calls, GPU feature availability (`rg11b10ufloat-renderable`, `clip-distances`, `timestamp-query`, `texture-compression-astc`), estimated VRAM, and errors — with one large **"نسخ التقرير" (Copy Report)** button.
+2. **10-Minute Endurance Test (Single User-Selected Mode):** Runs the benchmark route for 10 minutes in **one mode at a time**, selected by the user (Performance or Quality, on either Simple Terrain or Synthetic Stress Scene), reporting Minute 1 vs Minute 10 average FPS, 1% low, GPU ms, DRS scale, and pacing divisor.
 3. **On-Screen Error Panel:** Global hooks on `window.onerror`, `unhandledrejection`, `renderer.onDeviceLost`, WebGPU `device.onuncapturederror`, and shader compilation failures. Never fails silently; always shows readable diagnostics + **Copy** button.
 4. **Ten Deterministic Fixed Camera Views:** Controlled purely by URL query parameters (`?view=1..10&time=6.5&weather=mist&mode=quality&seed=42&freeze=1`), freezing wind/water/robots/clock so before/after visual review screenshots (Section 13) are pixel-comparable across rounds.

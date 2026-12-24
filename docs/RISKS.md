@@ -4,15 +4,15 @@ Each risk includes verified Phase 0 evidence, concrete mitigation, and (per Rule
 
 ---
 
-## Risk 1: Native `3392 × 2400` Output Fill-Rate Cost of Full-Resolution Post / TAAU on Adreno 830
+## Risk 1: Native `3392 × 2400` Output Fill-Rate & VRAM Cost of TAAU on Adreno 830
 - **Severity:** High | **Likelihood:** Medium-High
-- **Context / Evidence:** Even when the main scene renders at `1696 × 1200` (`2.04 Mpx`) in Performance Mode, `TAAUNode` resolves into the full drawing buffer (`3392 × 2400` = `8.14 Mpx`) using a 9-tap Lanczos2 filter + history read/write (`RGBA16F` = 64 bits/px). At `72 fps` (144 Hz / 2), full-screen native passes consume substantial Adreno 830 memory bandwidth, especially by Minute 10 under thermal throttling.
+- **Context / Evidence:** Two `RGBA16F` (`8 Bpp`) TAAU buffers at `3392 × 2400` (`8.14 Mpx`) alone consume `130.25 MB`, pushing Quality Max (`0.80×`) RT + swapchain VRAM to `433.0 MB` (breaking the `900 MB` cap). Even with `rg11b10ufloat` (`4 Bpp`, cutting TAAU history+resolve to `65.13 MB` and Quality Max total peak to `854 MB`), resolving `8.14 Mpx` with 9-tap Lanczos2 at `72 fps` (144 Hz / 2) consumes substantial Adreno 830 bandwidth under Minute-10 heat.
 - **Primary Mitigation:**
-  - Keep `TAAUNode` + final tonemapping/sharpening to the absolute minimum number of native-resolution passes (merge tonemapping + grading into `RenderPipeline`'s final `renderOutput` pass; zero separate full-res bloom/Vignette/FXAA passes).
-  - Use `RGFormat` (`RG16F`) for `velocity` MRT and disable MSAA (`samples: 0`).
-  - Measure exact `TAAUNode` ms on the user's OnePlus Pad 3 via `GPUTimer` in Phase 1/2.
-- **Fallback Alternatives (if Pad 3 benchmark shows native resolve exceeds 3.0 ms in Performance Mode):**
-  1. Cap the canvas output pixel ratio in Performance Mode to `~0.75×` native (`~2544 × 1800`, still 231 PPI on 13.2") so TAAU resolves 44% fewer pixels while keeping full native resolution in Quality Mode.
+  - Use `rg11b10ufloat` (`RGBFormat + UnsignedInt101111Type`, `4 Bpp`) for opaque HDR targets (`scenePass` color, pre-water copy, planar reflection color, `TAAUNode` history/resolve) whenever `rg11b10ufloat-renderable` is supported, plus `RGFormat` (`RG16F`) velocity and `samples: 0`.
+  - Merge tonemapping/dithering into `RenderPipeline`'s final `renderOutput` pass with zero extra native full-screen passes.
+  - Measure exact `TAAUNode` ms at **both `1.0×` native (`3392×2400`) and `0.75×` (`2544×1800`)** on the OnePlus Pad 3 in the Phase 1 synthetic stress benchmark before adopting any resolution trade-off.
+- **Fallback Alternatives (if Pad 3 benchmark shows native resolve exceeds budget or lacks `rg11b10ufloat-renderable`):**
+  1. Cap output pixel ratio to `0.75×` native (`2544 × 1800`, 231 PPI on 13.2") in Performance Mode (or both modes if `rg11b10ufloat-renderable` is unavailable — Option B/C in `docs/RENDER-BUDGET.md`), cutting TAAU fill-rate by `44%` and saving `71–100 MB` VRAM.
   2. Replace `TAAUNode` Lanczos2 resolve with a lighter bilinear+RCAS spatial-temporal resolve shader in Performance Mode while keeping full `TAAUNode` in Quality Mode.
 
 ---
@@ -41,16 +41,17 @@ Each risk includes verified Phase 0 evidence, concrete mitigation, and (per Rule
 
 ---
 
-## Risk 4: Chrome on Android WebGPU Driver Quirks (`timestamp-query`, `ASTC`, `reversedDepthBuffer`)
+## Risk 4: Chrome on Android WebGPU Driver Quirks (`timestamp-query`, `rg11b10ufloat-renderable`, `clip-distances`, `ASTC`, `reversedDepthBuffer`)
 - **Severity:** Medium-High | **Likelihood:** Medium
-- **Context / Evidence:** While VM Chrome 158 SwiftShader exposes `timestamp-query`, `texture-compression-astc`, and `float32-filterable`, Android Chrome / Adreno 830 driver builds may restrict `timestamp-query` (security/quantization) or exhibit Vulkan driver edge cases on `HalfFloatType` / `reversedDepthBuffer`.
+- **Context / Evidence:** While VM Chrome 158 SwiftShader exposes `timestamp-query`, `rg11b10ufloat-renderable`, `clip-distances`, `texture-compression-astc`, and `float32-filterable`, Android Chrome / Adreno 830 driver builds may restrict optional features or exhibit Vulkan driver edge cases on `reversedDepthBuffer`.
 - **Primary Mitigation:**
-  - Build Phase 1 on the real Pad 3 **first** (before scene complexity) so the benchmark reports the exact `adapter.info`, `adapter.features`, `adapter.limits`, and whether `GPUTimer` returns non-null GPU pass timings.
-  - Handle `GPUTimer.end() === null` gracefully (falling back to CPU frame/rAF timings with an explicit note in the benchmark report, never crashing or inventing GPU ms).
-  - Wrap WebGPU initialization with clear Arabic diagnostics + `renderer.onDeviceLost` recovery.
+  - Phase 1 benchmark reports exact `adapter.info`, `adapter.features` (specifically logging `timestamp-query`, `rg11b10ufloat-renderable`, `clip-distances`, `texture-compression-astc`), `adapter.limits`, and whether `GPUTimer` returns non-null timings.
+  - If `clip-distances` is absent, lake reflection clipping uses reflection-only material variants (never adding a `discard` branch to main-pass materials).
+  - If `rg11b10ufloat-renderable` is absent, automatically fall back to `HalfFloatType` and surface Option C memory telemetry clearly in the report.
+  - Handle `GPUTimer.end() === null` gracefully without crashing or inventing GPU ms.
 - **Fallback Alternatives:**
-  1. If `timestamp-query` is unavailable on Pad 3 Chrome, add an optional per-pass isolation diagnostic mode in the benchmark (toggling individual passes for 3 seconds each on a frozen camera) to measure marginal frame-time cost per pass on device.
-  2. If `reversedDepthBuffer` triggers any Adreno driver artifact in Phase 1/2, switch cleanly to standard depth with calibrated `near = 0.25 m`, `far = 4500 m` (verified clean on architecture at 50 cm).
+  1. If `timestamp-query` is unavailable on Pad 3 Chrome, add an optional per-pass isolation diagnostic mode in the benchmark (toggling individual passes on a frozen camera) to measure marginal frame-time cost per pass on device.
+  2. If `reversedDepthBuffer` triggers any Adreno driver artifact in Phase 1/2, switch cleanly to standard depth with calibrated `near = 0.25 m`, `far = 4500 m`.
 
 ---
 

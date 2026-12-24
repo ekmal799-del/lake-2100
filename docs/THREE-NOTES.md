@@ -108,6 +108,10 @@ Verified in `node_modules/three/examples/jsm/tsl/display/TAAUNode.js`, `TAAUtils
   - `VelocityNode` computes `ndcPositionCurrent - ndcPositionPrevious` using `positionLocal` (current frame) and `positionPrevious` (previous frame).
   - `InstancedMesh`, `BatchedMesh`, `Skinning`, and `Morph` automatically transform `positionPrevious` by previous-frame matrices.
   - **For custom TSL vertex displacement (wind sway on trees/grass/reeds, water surface displacement):** our TSL vertex displacement function MUST evaluate at both `windTime` (updating `positionLocal`) and `prevWindTime` (assigning `positionPrevious`) so swaying thin branches and water write exact motion vectors into the `velocity` MRT and avoid TAAU ghosting!
+- **Verified `rg11b10ufloat` HDR Render-Target Support (`WebGPUTextureUtils.js:1699`, `WebGPUConstants.js:340`, `TAAUtils.js`):**
+  - `{ format: THREE.RGBFormat, type: THREE.UnsignedInt101111Type }` maps directly to `GPUTextureFormat.RG11B10UFloat` (`4 Bpp` instead of `8 Bpp` for `RGBA16F`), gated on `renderer.hasFeature('rg11b10ufloat-renderable')`.
+  - Verified in `TAAUNode.js` and `TAAUtils.js` (`clipAABB` / `flickerReduction`): neither node stores persistent state in the alpha channel — all luma and variance clipping operate strictly on `.rgb`.
+  - Default `TAAUNode` allocates `_historyRenderTarget` and `_resolveRenderTarget` as `HalfFloatType` (`RGBA16F`, `8 Bpp` = `130.25 MB` at `3392×2400`). Switching HDR scene color, pre-water opaque copy, planar reflection color, and `TAAUNode` history/resolve targets to `RGBFormat + UnsignedInt101111Type` when `rg11b10ufloat-renderable` is supported cuts HDR RT VRAM and bandwidth in half (`65.13 MB` for TAAU history+resolve at `3392×2400`).
 - **Key TSL screen/viewport nodes in r188 (`ScreenNode.js`):**
   - `viewportResolution` does **not** exist in r188.
   - Use `screenSize`, `screenUV`, `screenCoordinate`, `screenDPR`, `viewport`, `viewportSize`, `viewportUV`, `viewportCoordinate`.
@@ -130,16 +134,22 @@ Verified in `node_modules/three/examples/jsm/csm/CSMShadowNode.js` and `examples
 
 ---
 
-## 7. Planar Reflections (`ReflectorNode` vs Dedicated Lake Reflection Pass)
+## 7. Planar Reflections (`ReflectorNode` vs Dedicated Lake Reflection Pass & Hardware `clip-distances`)
 
-Verified in `node_modules/three/src/nodes/utils/ReflectorNode.js`:
+Verified in `node_modules/three/src/nodes/utils/ReflectorNode.js`, `NodeMaterial.js:625-685`, `ClippingNode.js`, `WGSLNodeBuilder.js:1863,1893,2747`, and `RenderObject.js:274,444`:
 
 - Built-in `reflector({ resolutionScale, bounces: false, depth })` renders the **entire** main scene using an oblique clip plane computed only for standard depth (`WebGPUCoordinateSystem` vs WebGL), **without `reversedDepthBuffer` handling** and without layer filtering for a simplified scene.
-- **Architectural decision:** For the hero lake water (Section 5 & Section 9: *"planar at reduced resolution with a simplified scene"*), we will build a dedicated, zero-allocation planar reflection controller in `src/water/planar-reflection.ts`:
-  - Uses a dedicated reflection camera on `REFLECTION_LAYER` (sky, terrain, exterior architecture, far ridges, tree crowns/impostors — omitting undergrowth, grass, small clutter, and interior props).
-  - Uses an explicit water-plane clip uniform (`positionWorld.y < -0.05` → `Discard()` when `uClipForReflection == 1`) instead of modifying the projection matrix, which preserves full `reversedDepthBuffer` precision and avoids oblique-near-plane artifacts.
-  - Disables shadow map re-rendering during the reflection pass (`renderer.shadowMap.autoUpdate = false` temporarily) and uses the unjittered camera transform (so reflections don't inherit TAAU jitter misalignment).
-  - Runs at configurable reduced resolution (`0.35×` Performance, `0.50×` Quality).
+- **Why main-pass materials MUST NEVER include a `Discard()` clipping branch:** On Adreno TBDR GPUs, ANY fragment-stage `discard` instruction (even behind a uniform branch that evaluates to `false`) can disable hardware Early-Z / LRZ rejection for that shader pipeline.
+- **Verified Native Hardware Clipping in Three.js `0.188.0`:**
+  - `NodeMaterial.setupHardwareClipping(builder)` checks `builder.clippingContext.unionPlanes.length` (`1..8`) and `builder.isAvailable('clipDistance')` (`renderer.hasFeature('clip-distances')`).
+  - When `clip-distances` is supported (confirmed present in `WebGPUConstants.js:344` and VM Chrome 158; checked at runtime on Pad 3), Three.js automatically emits vertex-stage `enable clip_distances;` and `@builtin(clip_distances)` (`ClippingNode.HARDWARE`) — **zero fragment `discard` is emitted!**
+  - Furthermore, `RenderObject` includes `clippingContext.cacheKey` in its pipeline cache key (`RenderObject.js:274,444`): when `renderer.clippingPlanes` is empty (`[]`) in the main pass, `unionPlanes.length === 0` so the main-pass shader compiles with **zero clipping instructions** (neither `discard` nor `clip_distances`).
+- **Architectural decision (`src/water/planar-reflection.ts`):**
+  - Render only `REFLECTION_LAYER` (sky, terrain, far ridges, exterior shell, tree crowns/impostors — omitting undergrowth, grass, small clutter, and interior props) with unjittered reflected camera and `renderer.shadowMap.autoUpdate = false`.
+  - **Clipping policy:**
+    1. Set `renderer.clippingPlanes = [waterClipPlane]` ONLY during the reflection pass (restored to `[]` immediately after) so devices with `clip-distances` clip purely in the vertex shader with zero fragment `discard`.
+    2. Use **dedicated reflection-only material variants** (lightweight materials on reflection-proxy meshes or override materials where needed) so even on devices that do **not** report `clip-distances`, clipping stays strictly isolated to reflection-only shaders — **no main-pass material ever contains a `Discard()` clipping branch.**
+  - Run at configurable reduced resolution (`0.35×` of internal in Performance, `0.50×` of internal in Quality) in `rg11b10ufloat` when supported.
 
 ---
 

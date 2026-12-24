@@ -1,10 +1,10 @@
 # Lake 2100 — Per-Pass Render, Memory & Download Budgets
 
-**Target Hardware:** OnePlus Pad 3 — `3392 × 2400` native, Snapdragon 8 Elite, **Adreno 830** (tile-based deferred renderer / TBDR), up to `144 Hz`, Chrome on Android (WebGPU).  
+**Target Hardware:** OnePlus Pad 3 — `3392 × 2400` native (`8,140,800 px`), Snapdragon 8 Elite, **Adreno 830** (tile-based deferred renderer / TBDR), up to `144 Hz`, Chrome on Android (WebGPU).  
 **Secondary Hardware:** OnePlus 15R — adapts dynamically at runtime from real viewport dimensions and GPU timing.  
 **Thermal Horizon:** All budgets are tuned for **Minute 10 sustained load** (thermal equilibrium), not Minute 1 burst clocks.
 
-> **Important Note (Rule 5):** All GPU millisecond values below are **design budgets (targets)** to guide implementation and pass structure. Actual measured timings will be populated exclusively from user-submitted OnePlus Pad 3 benchmark reports starting in Phase 1.
+> **Important Note (Rule 5):** All GPU millisecond values below are **design budgets (targets)** to guide implementation and pass structure. Actual measured timings will be populated exclusively from user-submitted OnePlus Pad 3 benchmark reports starting in Phase 1. Memory values below use decimal `MB` (`1 MB = 1,000,000 B`) with `MiB` (`1,048,576 B`) noted alongside totals so every entry matches exact `width × height × Bpp`.
 
 ---
 
@@ -12,13 +12,13 @@
 
 | Metric | Performance Mode | Quality Mode |
 |---|---|---|
-| Target frame rate (nominal / 144 Hz divisor) | **60 fps** (`72 fps` = 144/2 if sustained, else `48 fps` = 144/3) | **30 fps** (`36 fps` = 144/4 if sustained, else `24 fps` = 144/6) |
+| Target frame rate (nominal / 144 Hz divisor order) | **60 fps** (`72 fps` = 144/2 if sustained, else `48 fps` = 144/3) | **30 fps** (`36 fps` = 144/4 → `28.8 fps` = 144/5 → `24 fps` = 144/6 **last resort only, flagged as FAILURE of 30 fps target**) |
 | **Max GPU frame time on Pad 3** | **≤ 13.0 ms** | **≤ 27.0 ms** |
 | Starting internal resolution | `1696 × 1200` (`0.50×` per axis) | `2205 × 1560` (`0.65×` per axis) |
 | Dynamic resolution range (per axis) | `0.42` – `0.60` (`1425×1008` to `2035×1440`) | `0.55` – `0.80` (`1866×1320` to `2714×1920`) |
-| Triangles in view | **≤ 1,200,000** | **≤ 2,500,000** |
+| Main-view triangles in view | **≤ 1,200,000** | **≤ 2,500,000** |
 | Draw calls per frame | **≤ 250** | **≤ 400** |
-| Peak GPU memory (both modes) | **≤ 900 MB** | **≤ 900 MB** |
+| Peak GPU memory (both modes, incl. swapchain) | **≤ 900 MB** | **≤ 900 MB** |
 | First playable download | **≤ 40 MB** | **≤ 40 MB** |
 | Total download (all streamed assets) | **≤ 150 MB** | **≤ 150 MB** |
 
@@ -26,18 +26,18 @@
 
 ## 2. Per-Pass GPU Frame Budget Breakdown (Adreno 830 TBDR)
 
-Every pass is structured to minimize render-target switches, preserve on-chip GMEM tile residency, and keep MSAA disabled (`samples: 0`, because `TAAUNode` provides temporal supersampling).
+Every pass is structured to minimize render-target switches, preserve on-chip GMEM tile residency, keep Early-Z / LRZ intact on main-pass opaque geometry (zero fragment `discard` on opaque main-pass materials), and keep MSAA disabled (`samples: 0`, because `TAAUNode` provides temporal supersampling).
 
 | # | Pass | Target / Resolution | Perf Budget (ms) | Quality Budget (ms) | Notes & Adreno TBDR Optimizations |
 |---|---|---|---:|---:|---|
 | 1 | **GPU Compute** (frustum/distance culling, wind/ripple sim, rain particles) | Storage buffers + `256²` / `512²` ripple ping-pong | `0.6` | `1.0` | Runs before render passes so compute-to-graphics barrier happens once per frame. Ripple sim skips update when camera >120 m from shore and weather is dry. |
-| 2 | **Shadow Maps (Cached CSM)** | Perf: 3 cascades (`1024²`, `1024²`, `1024²` cached) <br> Qual: 4 cascades (`2048²`, `1536²`, `1024²` cached, `1024²` cached) | `1.5` | `3.2` | `CachedCSMShadowNode` updates cascades 0–1 live and staggers distant cascade(s) on camera/sun delta thresholds. Only opaque trunks/architecture/terrain cast shadows; grass & small undergrowth never cast shadows. |
-| 3 | **Lake Planar Reflection** | Perf: `0.35×` (`~594×420` of internal, `HalfFloatType` / `RGBA8`) <br> Qual: `0.50×` (`~1102×780` of internal) | `1.2` | `2.6` | Renders `REFLECTION_LAYER` only (sky, terrain, far ridges, exterior shell, tree crowns/impostors; skips undergrowth, grass, interior clutter, and shadow map re-renders). Skipped completely when lake bounding box is outside camera frustum (e.g. deep interior facing south). |
-| 4 | **Main Scene Pass — Opaque + Cutout Foliage** (MRT: `output` `RGBA16F` + `velocity` `RG16F` + `depth32float` reversed-Z) | Perf: `1696×1200` (DRS `0.42–0.60`) <br> Qual: `2205×1560` (DRS `0.55–0.80`) | `5.2` | `11.0` | Single render pass on Adreno GMEM! `velocity` forced to `THREE.RGFormat` (halves MRT bandwidth). Front-to-back sorting for opaque architecture/terrain/trunks + tight leaf cluster geometry (no huge alpha-transparent quads) to minimize Adreno Early-Z rejection and foliage overdraw. Static meshes packed into `BundleGroup`. |
-| 5 | **Water Surface & Transparent Architectural Glass** (same render pass or minimal depth-copy resolve) | Internal resolution | `1.6` | `3.4` | Samples pre-water opaque scene color + linear depth once for clear 2.5 m shallows refraction/absorption, combines planar reflection + Fresnel + ripple normal perturbation + traveling wind roughness patches. Structural glass uses pre-integrated IBL + tinted transmission without multi-bounce RT switches. |
-| 6 | **Ambient Occlusion (Quality only / lightweight contact)** | Perf: baked/vertex + material AO (`0.0` full-screen pass) <br> Qual: Half-res GTAO + bilateral blur | `0.0` | `1.8` | Eliminating a full-screen SSAO/GTAO pass in Performance mode saves 2 render-target switches and significant memory bandwidth on Adreno. |
-| 7 | **TAAU Resolve & Upscale** (`TAAUNode`, 9-tap Lanczos2) | Internal → Native `3392×2400` (or capped display buffer) | `1.6` | `2.2` | Combines temporal anti-aliasing + upscaling in **one** pass. Note: If native `3392×2400` (`8.14 Mpx`) output resolve exceeds budget on Pad 3 under sustained heat, we measure first via `GPUTimer` and evaluate capping canvas DPR output to `~2544×1800` (explicitly reported if ever needed — no silent cuts). |
-| 8 | **Final Composite** (Adaptive exposure, subtle RCAS sharpen, AgX/ACESFilmic tonemap, dithering, atmospheric grading) | Native output | `0.7` | `1.0` | Merged into the `RenderPipeline` final output pass (`renderOutput`) to avoid separate bloom/color-grading/sharpen full-screen bounces. Subtle bloom only if strictly needed for sun specular/night lights, never heavy. |
+| 2 | **Shadow Maps (Cached CSM)** | Perf: 3 cascades (`1024²`, `1024²`, `1024²` cached) <br> Qual: 4 cascades (`2048²`, `1536²`, `1024²` cached, `1024²` cached) | `1.5` | `3.2` | `CachedCSMShadowNode` updates cascades 0–1 live and staggers distant cascade(s) on camera/sun delta thresholds. Only opaque trunks/architecture/terrain cast shadows; grass & small undergrowth never cast shadows. Shadow triangles are reported separately from main-view triangles. |
+| 3 | **Lake Planar Reflection** | Perf: `0.35×` of internal (`594×420` start / `712×504` max) <br> Qual: `0.50×` of internal (`1102×780` start / `1357×960` max) | `1.2` | `2.6` | Renders `REFLECTION_LAYER` only (sky, terrain, far ridges, exterior shell, tree crowns/impostors; skips undergrowth, grass, interior clutter, and shadow map re-renders). Clipping below `Y = 0` uses hardware `clip-distances` (vertex stage) or dedicated reflection-only material variants — **never** a `discard` branch in main-pass materials. Reflection triangles are reported separately. Skipped completely when lake bounds are outside camera frustum. |
+| 4 | **Main Scene Pass — Opaque + Cutout Foliage** (MRT: `output` `rg11b10ufloat` + `velocity` `rg16float` + `depth32float` reversed-Z) | Perf: `1696×1200` (DRS `0.42–0.60`) <br> Qual: `2205×1560` (DRS `0.55–0.80`) | `5.2` | `11.0` | Single render pass on Adreno GMEM. `rg11b10ufloat` color + `RGFormat` (`RG16F`) velocity halve MRT bandwidth vs `RGBA16F`. Front-to-back sorting for opaque architecture/terrain/trunks + tight leaf cluster geometry (no large transparent quads) to maximize Early-Z / LRZ. Static meshes packed into `BundleGroup`. |
+| 5 | **Water Surface & Transparent Architectural Glass** | Internal resolution | `1.6` | `3.4` | Samples pre-water opaque scene color (`rg11b10ufloat`) + linear depth once for clear 2.5 m shallows refraction/absorption, combines planar reflection + Fresnel + ripple normal perturbation + traveling wind roughness patches. |
+| 6 | **Ambient Occlusion (Quality only)** | Perf: baked/vertex + material AO (`0.0` pass) <br> Qual: Half-res GTAO (`2 × R8Unorm`) + bilateral blur | `0.0` | `1.8` | Eliminating a full-screen SSAO/GTAO pass in Performance mode saves 2 render-target switches and memory bandwidth on Adreno. |
+| 7 | **TAAU Resolve & Upscale** (`TAAUNode`, 9-tap Lanczos2, `rg11b10ufloat` history/resolve) | Internal → Native `3392×2400` (Phase 1 benchmark also measures `0.75×` `2544×1800` for comparison) | `1.6` | `2.2` | Combines temporal anti-aliasing + upscaling in **one** pass. Phase 1 stress benchmark measures native `1.0×` vs `0.75×` output on Pad 3 before any resolution trade-off is adopted. |
+| 8 | **Final Composite** (Adaptive exposure, subtle RCAS sharpen, tonemap, dithering) | Output resolution | `0.7` | `1.0` | Merged into `RenderPipeline` final `renderOutput` pass to avoid extra full-screen RT bounces. Output dithering hides 10-bit blue quantization from `rg11b10ufloat` in dark skies. |
 | 9 | **Safety Headroom** (thermal drift & worst-case view margin) | — | `0.6` | `0.8` | Reserved for Minute-10 clock drop and rain/mist transitions. |
 | | **TOTAL GPU BUDGET** | | **13.0 ms** | **27.0 ms** | **Meets Section 9 (`≤13 ms` / `≤27 ms`)** |
 
@@ -45,9 +45,9 @@ Every pass is structured to minimize render-target switches, preserve on-chip GM
 
 ## 3. Draw Call & Triangle Allocation (Worst-Case Frame in View)
 
-Worst-case benchmark camera: looking across the lake toward the main building with dense shoreline forest and distant ridges in view simultaneously.
+Main-view triangles are budgeted against Section 9 (`≤1.2M` Performance, `≤2.5M` Quality). Shadow-pass and reflection-pass triangles are tracked and reported **separately** in both the benchmark report and Phase 1 stress scene.
 
-| Subsystem | Perf Draw Calls | Perf Triangles | Qual Draw Calls | Qual Triangles | Strategy |
+| Subsystem | Perf Draw Calls | Perf Main Tris | Qual Draw Calls | Qual Main Tris | Strategy |
 |---|---:|---:|---:|---:|---|
 | Sky, Sun/Moon, Clouds, Stars | `3` | `8,000` | `3` | `12,000` | Single `SkyMesh` + procedural stars + moon disc |
 | Terrain + Stream + Far Ridges + 3 Towers | `24` | `180,000` | `32` | `320,000` | Chunked distance-LOD terrain (5-material single splat shader) + low-poly far ridge ring |
@@ -55,23 +55,63 @@ Worst-case benchmark camera: looking across the lake toward the main building wi
 | 6 Satellite Dwellings + Robot Shelter + Path/Boardwalk/Bridge | `22` | `75,000` | `32` | `140,000` | Instanced planks/posts/stepping stones + merged per-dwelling shells |
 | Trees (5+ species × 4+ individuals, near geometry + far impostors + dead wood) | `45` | `360,000` | `65` | `780,000` | Instanced per species-variant (`InstancedMesh` / `BatchedMesh`), GPU frustum/distance culling, octahedral impostors beyond ~90–140 m with `lodDither` |
 | Undergrowth (ferns, shrubs, grass, shoreline reeds, leaf litter, stones) | `24` | `175,000` | `36` | `420,000` | GPU-instanced density patches culled beyond 45 m (Perf) / 75 m (Qual), zero shadow casting |
-| Hero Lake Water + Planar Reflection Overhead | `26` | `55,000` | `42` | `95,000` | Main lake mesh + simplified `REFLECTION_LAYER` draw calls |
-| Shadow Map Cascades Overhead | `38` | *(depth only)* | `82` | *(depth only)* | Culled shadow-caster subset; distant cascade(s) cached |
-| 6 Maintenance Robots + 2–4 Flyers + Rain Particles | `13` | `42,000` | `18` | `68,000` | 1 instanced GPU particle draw for rain + lightweight rigged/articulated robots |
-| **TOTAL (Worst Case)** | **250** | **1,175,000** | **395** | **2,455,000** | **Within `≤250 / ≤1.2M` (Perf) and `≤400 / ≤2.5M` (Qual)** |
+| Hero Lake Water surface (main pass) | `4` | `45,000` | `6` | `75,000` | Multi-band lake mesh denser near shore |
+| 6 Maintenance Robots + 2–4 Flyers + Rain Particles | `13` | `42,000` | `18` | `68,000` | 1 instanced GPU particle draw for rain + articulated robots |
+| **Main-Pass Subtotal** | **190** | **1,165,000** | **277** | **2,435,000** | **Within `≤1.2M` (Perf) and `≤2.5M` (Qual)** |
+| *Planar Reflection Pass (`REFLECTION_LAYER`, separate triangles)* | `22` | *~180,000 refl tris* | `36` | *~360,000 refl tris* | Simplified terrain + exterior shell + tree crowns/impostors only; reported separately |
+| *Shadow Map Cascades Pass (depth-only, separate triangles)* | `38` | *~320,000 shadow tris* | `82` | *~700,000 shadow tris* | Opaque casters only; far cascades cached; reported separately |
+| **TOTAL DRAW CALLS (All Passes)** | **250** | — | **395** | — | **Within `≤250` (Perf) and `≤400` (Qual)** |
 
 ---
 
-## 4. GPU Memory Budget (Hard Cap: ≤ 900 MB, Both Modes)
+## 4. Itemized Render-Target & Swapchain VRAM Audit + Rebalanced Memory Budget (Hard Cap: ≤ 900 MB)
+
+### 4.1 Why Unoptimized `RGBA16F` at Native `3392 × 2400` Breaks the 900 MB Cap
+
+With `RGBA16F` (`8 Bpp`) for all HDR buffers at native `3392 × 2400` output, render targets alone reach `279.5 MB` (Quality Start) and `335.3 MB` (Quality Max `0.80×`) **before** triple-buffered swapchain images (`97.69 MB`), totaling **`377.2 MB`–`433.0 MB`** — pushing total VRAM past `1,000 MB` with a `380 MB` texture budget.
+
+### 4.2 Primary Rebalanced Target — Option A: `rg11b10ufloat` (`4 Bpp`) HDR Buffers + Full Native `3392 × 2400` Output (Zero Resolution Loss)
+
+Verified in `three@0.188.0`: `RGBFormat + UnsignedInt101111Type` maps to `GPUTextureFormat.RG11B10UFloat` (`4 Bpp`, gated on `renderer.hasFeature('rg11b10ufloat-renderable')`), and neither `TAAUNode` nor `TAAUtils` (`clipAABB` / `flickerReduction`) stores state in the alpha channel. Switching opaque HDR color targets (`scenePass` output, pre-water opaque copy, planar reflection color, `TAAUNode` history & resolve) from `RGBA16F` (`8 Bpp`) to `rg11b10ufloat` (`4 Bpp`) cuts HDR RT VRAM and bandwidth in half with no reduction in output resolution:
+
+| Render Target / Buffer | Format (Bpp) | Perf Start (`0.50×`) | Perf Max (`0.60×`) | Qual Start (`0.65×`) | Qual Max (`0.80×`) |
+|---|---|---:|---:|---:|---:|
+| Scene color (MRT output) | `rg11b10ufloat` (`4 B`) | `1696×1200` = `8.14 MB` | `2035×1440` = `11.72 MB` | `2205×1560` = `13.76 MB` | `2714×1920` = `20.84 MB` |
+| Scene velocity (MRT) | `rg16float` (`4 B`) | `1696×1200` = `8.14 MB` | `2035×1440` = `11.72 MB` | `2205×1560` = `13.76 MB` | `2714×1920` = `20.84 MB` |
+| Scene depth (reversed-Z) | `depth32float` (`4 B`) | `1696×1200` = `8.14 MB` | `2035×1440` = `11.72 MB` | `2205×1560` = `13.76 MB` | `2714×1920` = `20.84 MB` |
+| Previous depth (`Reprojection`) | `depth32float` (`4 B`) | `1696×1200` = `8.14 MB` | `2035×1440` = `11.72 MB` | `2205×1560` = `13.76 MB` | `2714×1920` = `20.84 MB` |
+| Pre-water opaque scene copy | `rg11b10ufloat` (`4 B`) | `1696×1200` = `8.14 MB` | `2035×1440` = `11.72 MB` | `2205×1560` = `13.76 MB` | `2714×1920` = `20.84 MB` |
+| Planar reflection (color + depth) | `rg11b10ufloat` + `D32F` (`8 B`) | `594×420` = `2.00 MB` | `712×504` = `2.87 MB` | `1102×780` = `6.88 MB` | `1357×960` = `10.42 MB` |
+| CSM shadow cascades | `depth32float` (`4 B`) | `3×1024²` = `12.58 MB` | `3×1024²` = `12.58 MB` | `2048²+1536²+2×1024²` = `34.60 MB` | `2048²+1536²+2×1024²` = `34.60 MB` |
+| Half-res GTAO (2× ping-pong) | `r8unorm` (`2 × 1 B`) | — (`0.00 MB`) | — (`0.00 MB`) | `1102×780` = `1.72 MB` | `1357×960` = `2.61 MB` |
+| Ripple ping-pong (2×) | `rg16float` (`2 × 4 B`) | `256²` = `0.52 MB` | `256²` = `0.52 MB` | `512²` = `2.10 MB` | `512²` = `2.10 MB` |
+| PMREM sky cubemap (+mips) | `rgba16float` (`8 B`) | `256²×6×1.33` = `4.19 MB` | `256²×6×1.33` = `4.19 MB` | `256²×6×1.33` = `4.19 MB` | `256²×6×1.33` = `4.19 MB` |
+| TAAU history + resolve (2×) | `rg11b10ufloat` (`2 × 4 B`) | `3392×2400` = `65.13 MB` | `3392×2400` = `65.13 MB` | `3392×2400` = `65.13 MB` | `3392×2400` = `65.13 MB` |
+| **Subtotal (RTs, excl. swapchain)** | | **125.13 MB** | **143.91 MB** | **183.41 MB** | **223.27 MB** |
+| Swapchain (triple-buffered) | `bgra8unorm` (`3 × 4 B`) | `3392×2400` = `97.69 MB` | `3392×2400` = `97.69 MB` | `3392×2400` = `97.69 MB` | `3392×2400` = `97.69 MB` |
+| **TOTAL RTs + SWAPCHAIN** | | **222.82 MB** (`212.5 MiB`) | **241.60 MB** (`230.4 MiB`) | **281.10 MB** (`268.1 MiB`) | **320.96 MB** (`306.1 MiB`) |
+
+*(Comparison — unoptimized `RGBA16F` @ native `3392×2400`: Perf Start `207.53 MB` / `+swap 305.22 MB`; Perf Max `233.91 MB` / `+swap 331.60 MB`; Qual Start `279.50 MB` / `+swap 377.19 MB`; Qual Max `335.29 MB` / `+swap 432.98 MB`.)*
+
+### 4.3 Trade-Off Comparison (Presented Before Any Visible Quality Reduction)
+
+| Option | HDR Format | Output Resolution | Qual Max (`0.80×`) RT + Swapchain | ASTC Textures Budget | Other GPU Budgets (Geo+Compute+Driver) | **Peak Total VRAM (Qual Max)** | Trade-Off Summary |
+|---|---|---|---:|---:|---:|---:|---|
+| **Baseline (Rejected)** | `rgba16float` (`8 B`) | Native `3392×2400` (`1.0×`) | `432.98 MB` | `380 MB` | `275 MB` | **`1,088.0 MB` (FAILS)** | Exceeds `900 MB` cap by `188 MB`. |
+| **Option A (Selected Primary)** | `rg11b10ufloat` (`4 B`) | **Native `3392×2400` (`1.0×`)** | **`320.96 MB`** | **`295 MB`** | **`238 MB`** | **`854.0 MB` (PASSES, 46 MB margin)** | **Zero resolution loss.** Requires `rg11b10ufloat-renderable` (checked on Pad 3 in Phase 1). Subtle dark-sky 10-bit blue quantization mitigated by `RenderPipeline` dithering. Texture budget trimmed cleanly from `380 → 295 MB` by using ASTC 6×6 (3.56 bpp) for albedo/ORM/terrain and reserving ASTC 4×4 (8 bpp) for hero 50 cm normals & architecture. |
+| **Option B (Optional Perf/Thermal Saver)** | `rg11b10ufloat` (`4 B`) | Capped `2544×1800` (`0.75×`) | `249.72 MB` | `295–365 MB` | `238 MB` | `782.7 MB` (PASSES, 117 MB margin) | Saves `71.2 MB` VRAM and `44%` TAAU resolve fill-rate (`4.58 Mpx` vs `8.14 Mpx`), but reduces screen PPI from `308` to `231`. **Will NOT be enabled silently** — Phase 1 benchmark measures both `1.0×` and `0.75×` on Pad 3 first for user approval. |
+| **Option C (Fallback if `rg11b10ufloat` unsupported)** | `rgba16float` (`8 B`) | Capped `2544×1800` (`0.75×`) | `333.25 MB` | `295 MB` | `238 MB` | `866.3 MB` (PASSES, 34 MB margin) | Preserves full `RGBA16F` HDR precision if Adreno/Chrome lacks `rg11b10ufloat-renderable`, trading native output scale (`0.75×`) to remain under `900 MB`. |
+
+### 4.4 Full Rebalanced Peak GPU Memory Table (Option A, Quality Max `0.80×`)
 
 | Category | Budget (MB) | Details |
 |---|---:|---|
-| Render Targets & Depth/History Buffers | `165` | Internal MRT (`RGBA16F` + `RG16F` + `D32F`), TAAU history + resolve (`2 × RGBA16F` @ output), previous depth, planar reflection RT, CSM shadow maps (3–4 cascades), GTAO RT (Qual), PMREM sky cubemap (`256²` mip chain) |
-| KTX2 → ASTC Compressed Textures | `380` | ASTC 4×4 (8 bpp, hero normals/architecture) & ASTC 6×6 (3.56 bpp, terrain/foliage/interior albedo/ORM) with full mipmaps. Covers ~50 material sets at 1K–2K + tree impostor atlases + baked interior sky-visibility/light probes |
-| Static & Instanced Geometry Buffers (VBO/IBO) | `140` | Terrain chunks, building exterior + interior detail, 5 species × 4+ tree variants (LOD0/1/2), undergrowth meshes, robots, BVH collision buffers (CPU-side, excluded from VRAM) |
-| GPU Compute & Instance Transform Buffers | `45` | Instance matrices, previous-frame matrices/wind buffers, culling indirect buffers, ripple ping-pong textures, rain particles |
-| WebGPU Pipeline / Driver / Staging Overhead | `90` | Compiled shader pipelines, uniform ring buffers, texture upload staging |
-| **TOTAL PEAK GPU MEMORY** | **820 MB** | **80 MB safety buffer below the 900 MB ceiling** |
+| Render Targets + Triple-Buffered Swapchain | `321.0` | Itemized in §4.2 above (`223.3 MB` RTs + `97.7 MB` swapchain at Qual Max `0.80×`; `281.1 MB` at Qual Start `0.65×`; `241.6 MB` at Perf Max `0.60×`) |
+| KTX2 → ASTC Compressed Textures | `295.0` | ASTC 4×4 (8 bpp) strictly for hero interior/architecture normal maps (`~95 MB`) + ASTC 6×6 (3.56 bpp) for terrain, foliage, albedo/ORM, impostor atlases, and interior sky-visibility maps (`~200 MB`) with full mipmaps. Aligns naturally with the `≤130 MB` compressed download ceiling. |
+| Static & Instanced Geometry Buffers (VBO/IBO) | `125.0` | Terrain chunks, main building exterior + interior detail, 5+ species × 4+ tree variants (LOD0/1/2), undergrowth meshes, 6 dwellings, robots (CPU-side BVH excluded from VRAM) |
+| GPU Compute & Instance Transform Buffers | `38.0` | Instance matrices, previous-frame wind/instance buffers, culling indirect buffers, rain particle buffers |
+| WebGPU Pipeline / Driver / Staging Overhead | `75.0` | Compiled shader pipelines, uniform ring buffers, texture upload staging |
+| **TOTAL PEAK GPU MEMORY (Qual Max `0.80×`)** | **854.0 MB** | **46.0 MB safety buffer below the 900 MB ceiling** (`814.1 MB` Qual Start, `774.6 MB` Perf Max) |
 
 ---
 
@@ -80,7 +120,7 @@ Worst-case benchmark camera: looking across the lake toward the main building wi
 | Tier | Budget (MB) | Contents |
 |---|---:|---|
 | **Tier 0 — Boot / First Playable** | **≤ 35 MB** (Cap: 40 MB) | App JS + Three.js (`~1.2 MB` gzipped), `basis_transcoder.wasm` + `meshopt_decoder` (`~0.6 MB`), terrain height/splat data (`~3 MB`), starter 1K KTX2 materials for shore/terrain/boardwalk/building exterior (`~18 MB`), boardwalk + main exterior Meshopt `.glb` (`~6 MB`), starter tree/reed variants (`~6 MB`) |
-| **Tier 1 — Background Stream** | **≤ 95 MB** | 2K hero interior/architecture KTX2 textures (`~42 MB`), interior library/kitchen/furniture Meshopt `.glb` (`~16 MB`), full 20+ individual tree variants & impostor atlases (`~18 MB`), 6 satellite dwellings & robots (`~8 MB`), spatial audio stems (Opus/WebM or procedural, `~11 MB`) |
+| **Tier 1 — Background Stream** | **≤ 95 MB** | 2K hero interior/architecture KTX2 textures (`~42 MB`), interior library/kitchen/furniture Meshopt `.glb` (`~16 MB`), full 20+ individual tree variants & impostor atlases (`~18 MB`), 6 satellite dwellings & robots (`~8 MB`), spatial audio stems (`~11 MB`) |
 | **TOTAL DOWNLOAD** | **≤ 130 MB** | **20 MB safety buffer below the 150 MB ceiling** |
 
 ---
@@ -88,5 +128,5 @@ Worst-case benchmark camera: looking across the lake toward the main building wi
 ## 6. Per-Phase Budget Gate Policy (Section 12)
 
 Starting in Phase 1, every phase ends with a recorded performance check:
-1. Automated VM check: draw call count, triangle count, texture/geometry count, download payload size (`dist/` breakdown), 20× mode-switch leak check.
-2. User Pad 3 check: 90-second benchmark report (and 10-minute endurance report at major milestones / Phase 9). If any pass exceeds its allocation above, we fix the most expensive measured pass first before starting the next phase.
+1. Automated VM check: main/shadow/reflection triangle counts, draw call count, texture/geometry count, download payload size (`dist/` breakdown), 20× mode-switch leak check.
+2. User Pad 3 check: 90-second benchmark report (separate Simple Terrain + Synthetic Stress Scene in Phase 1, measuring TAAU at both `1.0×` native and `0.75×` output) and user-selected single-mode 10-minute endurance report. If any pass exceeds its allocation above, we fix the most expensive measured pass first before starting the next phase.
