@@ -1,0 +1,26 @@
+{
+  "name": "lake-2100",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Lake 2100 — Real-time WebGPU first-person architectural & nature walkthrough",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "three": "0.188.0",
+    "three-mesh-bvh": "0.10.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.8",
+    "@types/three": "0.188.0",
+    "@webgpu/types": "0.1.74",
+    "eslint": "10.17.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0",
+    "vite": "8.4.6",
+    "vite-plugin-pwa": "2.0.0",
+    "vitest": "5.1.2"
+  }
+}
