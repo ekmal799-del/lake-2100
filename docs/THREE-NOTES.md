@@ -26,9 +26,11 @@ Verified in `node_modules/three/src/renderers/webgpu/WebGPURenderer.js`, `Render
   - `forceWebGL: false` — Default tries `WebGPUBackend`, falling back to `WebGLBackend` if WebGPU init fails.
     - **App requirement (Section 2):** Because `WebGPURenderer` silently falls back to WebGL 2 when WebGPU is unavailable, our app MUST probe `window.isSecureContext`, `navigator.gpu`, and `await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })` **before** constructing `WebGPURenderer`, and display the Arabic unsupported-WebGPU message unless a developer QA query parameter (`?backend=webgl`) explicitly requests WebGL 2.
 - **Automatic feature requests:** `WebGPUBackend` automatically requests all adapter-supported `GPUFeatureName` values (including `timestamp-query`, `texture-compression-astc`, `float32-filterable`, `rg11b10ufloat-renderable`, etc.).
-- **Device loss & uncaptured GPU errors:**
+- **Device loss, uncaptured GPU errors & swapchain capture:**
   - `WebGPUBackend` listens to `device.lost` (ignoring intentional `reason === 'destroyed'` during `dispose()`) and calls `renderer.onDeviceLost(info)` with `{ api, message, reason, originalEvent }`.
-  - Override `renderer.onDeviceLost` to surface the error panel and trigger clean renderer/pipeline recovery.
+  - `WebGPUBackend` (`three.webgpu.js:50948`) also wires `device.onuncapturederror` to `renderer.onError({ api, type, message, originalEvent })`. Note: `@types/three@0.188.0` declares `onError: (errorMessage: string) => void`, so runtime handlers should accept `unknown` and format both string and object payloads cleanly.
+  - `WebGPUBackend` (`three.webgpu.js:51037`) configures the canvas `GPUCanvasContext` with `usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC`. Reading back `backend.context.getCurrentTexture()` synchronously right after `render()` via `copyTextureToBuffer` provides lossless PNG capture across both hardware Android GPUs and headless Linux Vulkan (where Chrome's Skia compositor cannot import CPU-Vulkan SharedImages).
+  - Override `renderer.onDeviceLost` and `renderer.onError` to surface the on-screen error panel.
   - Check `renderer.backend.isWebGPUBackend` / `renderer.backend.isWebGLBackend` after `init()` to confirm the active backend.
 - **Deprecated/removed methods to AVOID:**
   - `renderer.hasFeatureAsync()` → **deprecated r181**; use `renderer.hasFeature(name)` after `await renderer.init()`.
@@ -112,6 +114,7 @@ Verified in `node_modules/three/examples/jsm/tsl/display/TAAUNode.js`, `TAAUtils
   - `{ format: THREE.RGBFormat, type: THREE.UnsignedInt101111Type }` maps directly to `GPUTextureFormat.RG11B10UFloat` (`4 Bpp` instead of `8 Bpp` for `RGBA16F`), gated on `renderer.hasFeature('rg11b10ufloat-renderable')`.
   - Verified in `TAAUNode.js` and `TAAUtils.js` (`clipAABB` / `flickerReduction`): neither node stores persistent state in the alpha channel — all luma and variance clipping operate strictly on `.rgb`.
   - Default `TAAUNode` allocates `_historyRenderTarget` and `_resolveRenderTarget` as `HalfFloatType` (`RGBA16F`, `8 Bpp` = `130.25 MB` at `3392×2400`). Switching HDR scene color, pre-water opaque copy, planar reflection color, and `TAAUNode` history/resolve targets to `RGBFormat + UnsignedInt101111Type` when `rg11b10ufloat-renderable` is supported cuts HDR RT VRAM and bandwidth in half (`65.13 MB` for TAAU history+resolve at `3392×2400`).
+  - **Important MRT gotcha verified in `PassNode.js:999` & Chrome 158 WebGPU:** `PassNode._setupRenderTarget()` overwrites attachment 0 (`output`)'s `.type` with `this.options.type` on setup, while leaving extra MRT attachments intact. Therefore, pass `{ format: THREE.RGBFormat, type: THREE.UnsignedInt101111Type, samples: 0 }` to `pass()` when `rg11b10ufloat-renderable` is supported, then explicitly set `velocityTex.format = THREE.RGFormat; velocityTex.type = THREE.HalfFloatType` on `scenePass.getTexture('velocity')`.
 - **Key TSL screen/viewport nodes in r188 (`ScreenNode.js`):**
   - `viewportResolution` does **not** exist in r188.
   - Use `screenSize`, `screenUV`, `screenCoordinate`, `screenDPR`, `viewport`, `viewportSize`, `viewportUV`, `viewportCoordinate`.
@@ -122,6 +125,8 @@ Verified in `node_modules/three/examples/jsm/tsl/display/TAAUNode.js`, `TAAUtils
 
 Verified in `node_modules/three/examples/jsm/csm/CSMShadowNode.js` and `examples/webgpu_shadowmap_csm.html`:
 
+- **Shadow map type:** `THREE.PCFSoftShadowMap` has been **removed** in `WebGPURenderer` r188 — always use `THREE.PCFShadowMap`.
+
 - **Import:** `import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';`
 - **Attachment:** Assign to `directionalLight.shadow.shadowNode = csm;` (before `compileAsync`).
 - **Built-in features:**
@@ -130,7 +135,10 @@ Verified in `node_modules/three/examples/jsm/csm/CSMShadowNode.js` and `examples
   - Texel-snaps each cascade center (`Math.floor(_center.x / texelWidth) * texelWidth`) to prevent shadow-edge swimming.
 - **Cached distant cascades strategy:**
   - Default `CSMShadowNode.updateBefore()` updates every cascade's light transform every frame.
-  - We will subclass `CSMShadowNode` in `src/render/shadows.ts` so near cascades (0–1) update every frame while far cascades (cascade 2 in Performance; cascades 2–3 in Quality) set `shadow.autoUpdate = false` and only reposition + flag `shadow.needsUpdate = true` when camera translation, sun direction delta, or frame interval exceeds a threshold.
+  - We subclass `CSMShadowNode` in `src/render/shadows.ts` (`CachedCSMShadowNode`) so near cascades (0–1) update every frame while far cascades (cascade 2 in Performance; cascades 2–3 in Quality) set `shadow.autoUpdate = false` and only reposition + flag `shadow.needsUpdate = true` when camera translation, sun direction delta, or frame interval exceeds a threshold.
+- **Verified upstream disposal & light-node caching quirks (`CSMShadowNode.js:588-606`, `AnalyticLightNode.js:205-229`):**
+  - `CSMShadowNode.dispose()` removes cascade lights from their parent and calls `super.dispose()` (`ShadowBaseNode`), but **does not dispose `this._shadowNodes[i]` or `this.lights[i].shadow`**, leaking 3–4 cascade depth textures per rebuild. `CachedCSMShadowNode.dispose()` explicitly disposes every child `_shadowNodes` entry and cascade `LightShadow` before calling `super.dispose()`.
+  - `AnalyticLightNode.setupShadow()` permanently caches `this.shadowNode` and `this.shadowColorNode` on the `DirectionalLightNode` keyed by the `DirectionalLight` object. When rebuilding CSM cascades for a mode switch, remove and dispose the old `DirectionalLight` and attach a fresh `DirectionalLight` + `CachedCSMShadowNode` rather than mutating `sunLight.shadow.shadowNode` in place.
 
 ---
 
@@ -140,15 +148,16 @@ Verified in `node_modules/three/src/nodes/utils/ReflectorNode.js`, `NodeMaterial
 
 - Built-in `reflector({ resolutionScale, bounces: false, depth })` renders the **entire** main scene using an oblique clip plane computed only for standard depth (`WebGPUCoordinateSystem` vs WebGL), **without `reversedDepthBuffer` handling** and without layer filtering for a simplified scene.
 - **Why main-pass materials MUST NEVER include a `Discard()` clipping branch:** On Adreno TBDR GPUs, ANY fragment-stage `discard` instruction (even behind a uniform branch that evaluates to `false`) can disable hardware Early-Z / LRZ rejection for that shader pipeline.
-- **Verified Native Hardware Clipping in Three.js `0.188.0`:**
+- **Verified Native Hardware Clipping in Three.js `0.188.0` (`ClippingGroup.js`, `NodeMaterial.js:662-682`, `Renderer.js:854`):**
+  - `WebGPURenderer` does **not** expose `renderer.clippingPlanes` or `renderer.shadowMap.autoUpdate`. Instead, clipping state is encoded in the scene graph via **`THREE.ClippingGroup`** (`clipGroup.clippingPlanes = [waterClipPlane]`, `clipGroup.enabled = true | false`, `clipGroup.clipShadows = false`), and `renderer.shadowMap` exposes `{ enabled, transmitted, type }`.
   - `NodeMaterial.setupHardwareClipping(builder)` checks `builder.clippingContext.unionPlanes.length` (`1..8`) and `builder.isAvailable('clipDistance')` (`renderer.hasFeature('clip-distances')`).
   - When `clip-distances` is supported (confirmed present in `WebGPUConstants.js:344` and VM Chrome 158; checked at runtime on Pad 3), Three.js automatically emits vertex-stage `enable clip_distances;` and `@builtin(clip_distances)` (`ClippingNode.HARDWARE`) — **zero fragment `discard` is emitted!**
-  - Furthermore, `RenderObject` includes `clippingContext.cacheKey` in its pipeline cache key (`RenderObject.js:274,444`): when `renderer.clippingPlanes` is empty (`[]`) in the main pass, `unionPlanes.length === 0` so the main-pass shader compiles with **zero clipping instructions** (neither `discard` nor `clip_distances`).
+  - Furthermore, `RenderObject` includes `clippingContext.cacheKey` in its pipeline cache key (`RenderObject.js:274,444`): when `clipGroup.enabled = false` in the main pass, `unionPlanes.length === 0` so the main-pass shader compiles with **zero clipping instructions** (neither `discard` nor `clip_distances`).
 - **Architectural decision (`src/water/planar-reflection.ts`):**
-  - Render only `REFLECTION_LAYER` (sky, terrain, far ridges, exterior shell, tree crowns/impostors — omitting undergrowth, grass, small clutter, and interior props) with unjittered reflected camera and `renderer.shadowMap.autoUpdate = false`.
+  - Render only `REFLECTION_LAYER` (sky, terrain, far ridges, exterior shell, tree crowns/impostors — omitting undergrowth, grass, small clutter, and interior props) with unjittered reflected camera and `renderer.shadowMap.enabled = false`.
   - **Clipping policy:**
-    1. Set `renderer.clippingPlanes = [waterClipPlane]` ONLY during the reflection pass (restored to `[]` immediately after) so devices with `clip-distances` clip purely in the vertex shader with zero fragment `discard`.
-    2. Use **dedicated reflection-only material variants** (lightweight materials on reflection-proxy meshes or override materials where needed) so even on devices that do **not** report `clip-distances`, clipping stays strictly isolated to reflection-only shaders — **no main-pass material ever contains a `Discard()` clipping branch.**
+    1. Set `clipGroup.enabled = true` ONLY during the reflection pass (restored to `false` immediately after) so devices with `clip-distances` clip purely in the vertex shader with zero fragment `discard`.
+    2. When `clip-distances` is absent, set `scene.overrideMaterial` to a dedicated reflection-only material variant during the reflection pass so clipping stays strictly isolated to reflection-only shaders — **no main-pass material ever contains a `Discard()` clipping branch.**
   - Run at configurable reduced resolution (`0.35×` of internal in Performance, `0.50×` of internal in Quality) in `rg11b10ufloat` when supported.
 
 ---
