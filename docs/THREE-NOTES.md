@@ -1,0 +1,185 @@
+# Three.js `0.188.0` Verified WebGPU & TSL Notes
+
+> **Rule 7 Contract:** Every entry below was verified directly against `node_modules/three` (`0.188.0`), `node_modules/@types/three` (`0.188.0`), `node_modules/three-mesh-bvh` (`0.10.1`), and the official `mrdoob/three.js` `r188` examples (tag `r188`, commit `8fdbde6a`). Do not write WebGPU or TSL APIs from memory; add new verified entries here before using additional APIs.
+
+---
+
+## 1. Module Entry Points (`three/package.json` & `@types/three/package.json`)
+
+- Core WebGPU renderer & node materials: `import * as THREE from 'three/webgpu';` (637 exports verified)
+- Three.js Shading Language (TSL): `import { ... } from 'three/tsl';` (702 exports verified)
+- Addons (loaders, TSL display nodes, CSM, SkyMesh): `import { ... } from 'three/addons/...';` (maps to `./examples/jsm/*`)
+- TypeScript definitions for all three entry points exist in `@types/three@0.188.0` (`build/three.webgpu.d.ts`, `build/three.tsl.d.ts`, `examples/jsm/**/*.d.ts`).
+
+---
+
+## 2. `WebGPURenderer` Initialization, Options & Device Loss
+
+Verified in `node_modules/three/src/renderers/webgpu/WebGPURenderer.js`, `Renderer.js`, and `WebGPUBackend.js`:
+
+- **Async initialization is mandatory:** Call `await renderer.init()` before calling `render()`, `compileAsync()`, `hasFeature()`, `GPUTimer.begin()`, or `KTX2Loader.detectSupport(renderer)`.
+- **Key constructor options:**
+  - `antialias: false`, `samples: 0` — **Required when using `TAAUNode`** (verified in `TAAUNode.js`: *"MSAA must be disabled when TAAU is in use"*). Also avoids MSAA tile memory overhead on Adreno 830.
+  - `reversedDepthBuffer: true` — Supported natively in `WebGPURenderer`, `PassNode`, `ViewportDepthNode`, `TAAUtils`, `GTAONode`, and `TileShadowNode`. Eliminates Z-fighting across our `0.08 m`–`5000 m` camera range.
+  - `outputBufferType: THREE.HalfFloatType` — Default HDR intermediate buffer format.
+  - `powerPreference: 'high-performance'` — Passed to WebGPU adapter selection.
+  - `forceWebGL: false` — Default tries `WebGPUBackend`, falling back to `WebGLBackend` if WebGPU init fails.
+    - **App requirement (Section 2):** Because `WebGPURenderer` silently falls back to WebGL 2 when WebGPU is unavailable, our app MUST probe `window.isSecureContext`, `navigator.gpu`, and `await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })` **before** constructing `WebGPURenderer`, and display the Arabic unsupported-WebGPU message unless a developer QA query parameter (`?backend=webgl`) explicitly requests WebGL 2.
+- **Automatic feature requests:** `WebGPUBackend` automatically requests all adapter-supported `GPUFeatureName` values (including `timestamp-query`, `texture-compression-astc`, `float32-filterable`, `rg11b10ufloat-renderable`, etc.).
+- **Device loss & uncaptured GPU errors:**
+  - `WebGPUBackend` listens to `device.lost` (ignoring intentional `reason === 'destroyed'` during `dispose()`) and calls `renderer.onDeviceLost(info)` with `{ api, message, reason, originalEvent }`.
+  - Override `renderer.onDeviceLost` to surface the error panel and trigger clean renderer/pipeline recovery.
+  - Check `renderer.backend.isWebGPUBackend` / `renderer.backend.isWebGLBackend` after `init()` to confirm the active backend.
+- **Deprecated/removed methods to AVOID:**
+  - `renderer.hasFeatureAsync()` → **deprecated r181**; use `renderer.hasFeature(name)` after `await renderer.init()`.
+  - `renderer.resolveTimestampsAsync()` → **removed r188**; use `THREE.GPUTimer`.
+  - `new WebGPURenderer({ trackTimestamp: true })` → **removed r188**; use `THREE.GPUTimer`.
+
+---
+
+## 3. `RenderPipeline` (Replaces Deprecated `PostProcessing`)
+
+Verified in `node_modules/three/src/renderers/common/PostProcessing.js` and `RenderPipeline.js`:
+
+- `THREE.PostProcessing` is **deprecated since r183**. Always use `new THREE.RenderPipeline(renderer)`.
+- Usage pattern (verified in `examples/webgpu_upscaling_taau.html`):
+  ```ts
+  const renderPipeline = new THREE.RenderPipeline(renderer);
+  renderPipeline.outputNode = finalNode;
+  renderPipeline.needsUpdate = true;
+  // In frame loop:
+  renderPipeline.render();
+  ```
+- By default `renderPipeline.outputColorTransform = true`, which automatically wraps `outputNode` in `renderOutput(outputNode, toneMapping, outputColorSpace, dithering)`.
+- When applying post-tonemap operations (e.g., sRGB sharpening or LUT if post-tonemap), set `renderPipeline.outputColorTransform = false` and invoke `renderOutput(...)` explicitly at the right stage.
+- Remember to call `renderPipeline.dispose()` on teardown/mode switch.
+
+---
+
+## 4. GPU Timing with `GPUTimer` (Section 10 Benchmark)
+
+Verified in `node_modules/three/src/renderers/common/GPUTimer.js` and `TimestampQueryPool.js`:
+
+- `THREE.GPUTimer` is exported directly from `three/webgpu`.
+- Requires `timestamp-query` (WebGPU) or `EXT_disjoint_timer_query_webgl2` (WebGL 2). If unavailable, `end()` resolves to `null`.
+- **Multiple concurrent/nested timers are supported:** `TimestampQueryPool` tracks an active `Set` of timers and attributes every render/compute pass timestamp to all currently active timers.
+- Usage:
+  ```ts
+  const timer = new THREE.GPUTimer(renderer);
+  timer.begin();
+  renderPipeline.render();
+  const timing = await timer.end(); // { start, end, delta } in ms, or null
+  ```
+- **Non-blocking readback:** `timer.begin()` can be started on the next frame before the previous `end()` Promise resolves. In the benchmark loop, track pending promises in a fixed-size ring buffer without stalling the render loop or allocating per-frame arrays.
+
+---
+
+## 5. `TAAUNode` (Temporal Anti-Aliasing + Upscaling) & Motion Vectors
+
+Verified in `node_modules/three/examples/jsm/tsl/display/TAAUNode.js`, `TAAUtils.js`, `Reprojection.js`, `VelocityNode.js`, and `examples/webgpu_upscaling_taau.html`:
+
+- **Import:** `import { taau } from 'three/addons/tsl/display/TAAUNode.js';` and optionally `import { sharpen } from 'three/addons/tsl/display/SharpenNode.js';`
+- **Setup:**
+  ```ts
+  const scenePass = pass(scene, camera);
+  scenePass.setResolutionScale(modeConfig.startingResolutionScale);
+  scenePass.setMRT(mrt({ output, velocity }));
+
+  // Halves velocity attachment memory bandwidth on Adreno TBDR (RG16F vs RGBA16F)
+  const velocityTexture = scenePass.getTexture('velocity');
+  velocityTexture.format = THREE.RGFormat;
+
+  const scenePassColor = scenePass.getTextureNode('output');
+  const scenePassDepth = scenePass.getTextureNode('depth');
+  const scenePassVelocity = scenePass.getTextureNode('velocity');
+
+  const taauNode = taau(scenePassColor, scenePassDepth, scenePassVelocity, camera);
+  ```
+- **What `TAAUNode` handles automatically:**
+  - Halton subpixel camera jitter via `OnBeforeRenderPipeline` / `OnAfterRenderPipeline` (`viewOffsetOwner`).
+  - Single-pass 9-tap Lanczos2 reconstruction from low-res `scenePass` to full drawing-buffer resolution.
+  - `reversedDepthBuffer: true` support (verified in `TAAUtils.js:91` and `ViewportDepthNode.js:178,228`).
+  - Clean history seeding (bilinear upscale instead of black flash) whenever `needsRestart` triggers.
+- **CRITICAL DRS Finding (`Reprojection.js:134-143`):**
+  - `Reprojection.needsHistoryReset()` checks whether the **input** depth texture dimensions changed (`previousDepth.image.width !== depth.image.width`).
+  - Therefore, changing `scenePass.setResolutionScale(newScale)` triggers a 1-frame history reseed in `TAAUNode`.
+  - **Design implication:** Dynamic Resolution Scaling MUST use **quantized discrete steps** with **sustained-load hysteresis and cooldown** (e.g., ≥2.5 s above budget to step down, ≥6 s well below budget to step up, ≥3 s cooldown) — NEVER continuous per-frame scale oscillation.
+- **Custom Vertex Motion Vectors (`VelocityNode.js` & `Position.js`):**
+  - `VelocityNode` computes `ndcPositionCurrent - ndcPositionPrevious` using `positionLocal` (current frame) and `positionPrevious` (previous frame).
+  - `InstancedMesh`, `BatchedMesh`, `Skinning`, and `Morph` automatically transform `positionPrevious` by previous-frame matrices.
+  - **For custom TSL vertex displacement (wind sway on trees/grass/reeds, water surface displacement):** our TSL vertex displacement function MUST evaluate at both `windTime` (updating `positionLocal`) and `prevWindTime` (assigning `positionPrevious`) so swaying thin branches and water write exact motion vectors into the `velocity` MRT and avoid TAAU ghosting!
+- **Key TSL screen/viewport nodes in r188 (`ScreenNode.js`):**
+  - `viewportResolution` does **not** exist in r188.
+  - Use `screenSize`, `screenUV`, `screenCoordinate`, `screenDPR`, `viewport`, `viewportSize`, `viewportUV`, `viewportCoordinate`.
+
+---
+
+## 6. Shadows & `CSMShadowNode`
+
+Verified in `node_modules/three/examples/jsm/csm/CSMShadowNode.js` and `examples/webgpu_shadowmap_csm.html`:
+
+- **Import:** `import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';`
+- **Attachment:** Assign to `directionalLight.shadow.shadowNode = csm;` (before `compileAsync`).
+- **Built-in features:**
+  - Creates `csm.lights[0..cascades-1]` (`LwLight` instances added as siblings of the main directional light).
+  - Supports `mode: 'uniform' | 'logarithmic' | 'practical' | 'custom'` (`customSplitsCallback`), `maxFar`, `lightMargin`, and `fade` (note: official example comments that toggling `fade` live requires toggling shadows, so set `fade: true` at init time).
+  - Texel-snaps each cascade center (`Math.floor(_center.x / texelWidth) * texelWidth`) to prevent shadow-edge swimming.
+- **Cached distant cascades strategy:**
+  - Default `CSMShadowNode.updateBefore()` updates every cascade's light transform every frame.
+  - We will subclass `CSMShadowNode` in `src/render/shadows.ts` so near cascades (0–1) update every frame while far cascades (cascade 2 in Performance; cascades 2–3 in Quality) set `shadow.autoUpdate = false` and only reposition + flag `shadow.needsUpdate = true` when camera translation, sun direction delta, or frame interval exceeds a threshold.
+
+---
+
+## 7. Planar Reflections (`ReflectorNode` vs Dedicated Lake Reflection Pass)
+
+Verified in `node_modules/three/src/nodes/utils/ReflectorNode.js`:
+
+- Built-in `reflector({ resolutionScale, bounces: false, depth })` renders the **entire** main scene using an oblique clip plane computed only for standard depth (`WebGPUCoordinateSystem` vs WebGL), **without `reversedDepthBuffer` handling** and without layer filtering for a simplified scene.
+- **Architectural decision:** For the hero lake water (Section 5 & Section 9: *"planar at reduced resolution with a simplified scene"*), we will build a dedicated, zero-allocation planar reflection controller in `src/water/planar-reflection.ts`:
+  - Uses a dedicated reflection camera on `REFLECTION_LAYER` (sky, terrain, exterior architecture, far ridges, tree crowns/impostors — omitting undergrowth, grass, small clutter, and interior props).
+  - Uses an explicit water-plane clip uniform (`positionWorld.y < -0.05` → `Discard()` when `uClipForReflection == 1`) instead of modifying the projection matrix, which preserves full `reversedDepthBuffer` precision and avoids oblique-near-plane artifacts.
+  - Disables shadow map re-rendering during the reflection pass (`renderer.shadowMap.autoUpdate = false` temporarily) and uses the unjittered camera transform (so reflections don't inherit TAAU jitter misalignment).
+  - Runs at configurable reduced resolution (`0.35×` Performance, `0.50×` Quality).
+
+---
+
+## 8. Physically Based Sky, Foliage, LODs & Static Batching
+
+- **`SkyMesh`** (`three/addons/objects/SkyMesh.js`):
+  - Verified uniforms: `sunPosition`, `turbidity`, `rayleigh`, `mieCoefficient`, `mieDirectionalG`, `mieDirectionalGSpread`, `mieColor`, `mieAlbedo`, `absorptionScale`, `absorptionColor`, `sunSize`, `showSunDisc`, plus built-in procedural clouds (`cloudScale`, `cloudSpeed`, `cloudCoverage`, `cloudDensity`, `cloudElevation`).
+  - Note: We will tune `mieColor` / `absorptionColor` / Rayleigh-Mie scattering carefully (and add moon + star dome + aerial perspective) to strictly obey Section 6's color rule: *"Orange and yellow must never dominate a frame. Sunrise and sunset lean to rose and soft violet, with warm colour only close to the sun."*
+- **Backlit foliage (`MeshSSSNodeMaterial`):**
+  - Exported from `three/webgpu`; provides `thicknessColorNode`, `thicknessDistortionNode`, `thicknessAmbientNode`, `thicknessAttenuationNode`, `thicknessPowerNode`, `thicknessScaleNode` for physically plausible leaf translucency without flat unlit cards.
+- **Pop-free LOD cross-fading (`lodDither`):**
+  - `lodDither` is exported from `three/tsl` (verified in `examples/webgpu_lod_transition.html`). Enables screen-door dithered LOD transitions that resolve cleanly under `TAAUNode`.
+- **Far impostors (`Impostor` / `ImpostorAtlas`):**
+  - Present in `three/addons/objects/Impostor.js` and `three/addons/utils/ImpostorAtlas.js`, marked **experimental** (and instanced impostors are limited to `MeshletDrawingPipeline`).
+  - **Decision:** For Phase 4 far trees, we will implement a dedicated, instanced octahedral impostor system in `src/vegetation/impostors.ts` backed by a baked atlas (using `InstancedMesh` + TSL octahedral lookup + `lodDither`) so it works seamlessly with our GPU culling, lighting, fog, wind, and reflection pass without relying on experimental APIs.
+- **Static rendering optimization (`BundleGroup` & `object.static`):**
+  - `THREE.BundleGroup` (`three/webgpu`) records WebGPU `GPURenderBundle`s to minimize CPU command encoding for static geometry (verified in `webgpu_performance_renderbundle.html`).
+  - `mesh.static = true` enables static transform/binding optimizations (verified in `webgpu_performance.html`).
+- **Interior bounce lighting (`LightProbeGrid` & `LightProbeGridVoxelBaker`):**
+  - Verified in `three/addons/lighting/LightProbeGrid.js` and `LightProbeGridVoxelBaker.js` (`webgpu_baking_lightprobes.html`).
+  - We will evaluate baking normalized sky-visibility + sun-bounce SH coefficients (offline or deterministic startup bake) modulated live by current sky/sun radiance + interior emissive ceiling so interior lighting tracks all 25 time/weather combinations with zero wall light leaks.
+
+---
+
+## 9. Asset Loaders, Compression & Pipeline Precompilation
+
+- **`KTX2Loader`** (`three/addons/loaders/KTX2Loader.js`):
+  - `detectSupportAsync()` is **deprecated since r181**. Call `await renderer.init()` first, then `ktx2Loader.detectSupport(renderer)`.
+  - Automatically checks `renderer.hasFeature('texture-compression-astc')` on `WebGPURenderer` and transcodes KTX2 (UASTC/ETC1S) directly to **ASTC** on Adreno 830 (and on VM SwiftShader WebGPU!).
+  - Copy `node_modules/three/examples/jsm/libs/basis/basis_transcoder.{js,wasm}` into `public/libs/basis/` (bundled locally — zero external CDN dependency, works 100% offline in PWA!).
+- **`MeshoptDecoder`** (`three/addons/libs/meshopt_decoder.module.js`):
+  - Bundled inside `three@0.188.0`; attach via `gltfLoader.setMeshoptDecoder(MeshoptDecoder)` for Meshopt-compressed `.glb` assets.
+- **Shader/pipeline precompilation (`renderer.compileAsync`):**
+  - Verified signature in `Renderer.js:1065`: `await renderer.compileAsync(scene, camera, targetScene = null, onProgress = null)`.
+  - Run during initial loading screen AND on streamed chunks before attaching them to the live scene (`compileAsync(chunkRoot, camera, scene)`) to eliminate first-view stutters (Section 9).
+
+---
+
+## 10. Collision (`three-mesh-bvh@0.10.1`)
+
+Verified in `node_modules/three-mesh-bvh/src/index.d.ts`:
+- Supports `MeshBVH`, `SAH` / `CENTER` / `AVERAGE` split strategies, `shapecast` (`intersectsBounds`, `intersectsRange`, `intersectsTriangle`), `closestPointToPoint`, and `StaticGeometryGenerator` (for merging static world/architecture colliders into one single BVH).
+- Does **not** require `SharedArrayBuffer` (`useSharedArrayBuffer` defaults to `false`), complying with Section 2.
