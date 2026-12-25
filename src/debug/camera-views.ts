@@ -30,72 +30,72 @@ export interface ParsedUrlParams {
 export const FIXED_CAMERA_VIEWS: readonly FixedCameraView[] = [
   {
     id: 1,
-    name: 'West Boardwalk Start (ESE across lake to main building)',
-    position: [-118, 3.6, 30],
-    lookAt: [-20, 4.0, 74],
+    name: 'West Boardwalk Start (ESE across lake to south shore)',
+    position: [-118, 3.45, 30],
+    lookAt: [-20, 4.5, 74],
     fov: 56,
   },
   {
     id: 2,
-    name: 'North-West Shore toward South Building',
-    position: [-95, 5.0, -58],
-    lookAt: [-20, 4.5, 74],
+    name: 'North-West Shore looking SE across lake toward south shore',
+    position: [-95, 2.95, -58],
+    lookAt: [-16, 4.0, 74],
     fov: 54,
   },
   {
     id: 3,
-    name: 'South Shore Building Deck looking North',
-    position: [-20, 4.6, 67],
-    lookAt: [0, 8.0, -90],
-    fov: 58,
+    name: 'South Shore Bench Edge looking North across lake to ridges & towers',
+    position: [-20, 3.95, 73],
+    lookAt: [12, 22.0, -180],
+    fov: 56,
   },
   {
     id: 4,
-    name: 'South Water Court Arrival',
-    position: [-20, 3.8, 96],
-    lookAt: [-20, 4.5, 76],
+    name: 'South Arrival Slope looking North-West across lake',
+    position: [-20, 6.8, 96],
+    lookAt: [-18, 6.0, -40],
     fov: 54,
   },
   {
     id: 5,
-    name: 'Great Room Interior Axis looking North across Lake',
-    position: [-26, 4.1, 76],
-    lookAt: [10, 3.0, -40],
+    name: 'South Terrace Great-Room Axis looking North-East across lake',
+    position: [-26, 3.95, 76],
+    lookAt: [16, 12.0, -80],
     fov: 56,
   },
   {
     id: 6,
-    name: 'Eastern Slope Dwellings Vantage',
-    position: [132, 11.0, 12],
-    lookAt: [-25, 4.0, 45],
+    name: 'Eastern Slope Dwelling Terraces Vantage looking West across lake',
+    position: [155, 10.1, 12],
+    lookAt: [-30, 5.0, 20],
     fov: 54,
   },
   {
     id: 7,
-    name: 'North-East Stream & Footbridge Cove',
-    position: [88, 5.2, -68],
-    lookAt: [-10, 3.5, 40],
+    name: 'North-East Stream Cove looking South-West across lake',
+    position: [88, 6.6, -68],
+    lookAt: [-18, 4.5, 42],
     fov: 55,
   },
   {
     id: 8,
-    name: 'South-East Shore Robot Shelter Approach',
-    position: [98, 4.4, 72],
-    lookAt: [-20, 4.0, 68],
+    name: 'South-East Shore Approach looking West-North-West across lake',
+    position: [98, 6.7, 72],
+    lookAt: [-28, 5.0, 22],
     fov: 54,
   },
   {
     id: 9,
-    name: 'Drone High Overview from North Ridge',
-    position: [20, 62, -165],
-    lookAt: [-15, 2.0, 45],
+    name: 'Drone High Overview from North Ridge looking South',
+    position: [20, 68, -165],
+    lookAt: [-12, 2.0, 42],
     fov: 52,
   },
   {
     id: 10,
-    name: 'Drone High Overview from South-West',
-    position: [-165, 54, 130],
-    lookAt: [0, 4.0, 10],
+    name: 'Drone High Overview from South-West Ridge looking North-East',
+    position: [-165, 92, 130],
+    lookAt: [10, 8.0, -30],
     fov: 52,
   },
 ] as const;
@@ -120,8 +120,8 @@ export function parseUrlParams(search: string): ParsedUrlParams {
     }
   }
 
-  const rawTime = Number.parseFloat(params.get('time') ?? '6.5');
-  const timeHours = Number.isFinite(rawTime) ? ((rawTime % 24) + 24) % 24 : 6.5;
+  const rawTime = Number.parseFloat(params.get('time') ?? '6.25');
+  const timeHours = Number.isFinite(rawTime) ? ((rawTime % 24) + 24) % 24 : 6.25;
 
   const rawWeather = params.get('weather') as WeatherId | null;
   const weather: WeatherId =

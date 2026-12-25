@@ -19,6 +19,9 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.ktx2': 'image/ktx2',
+  '.bin': 'application/octet-stream',
 };
 
 function findChrome() {
@@ -46,10 +49,13 @@ function startStaticServer(distDir) {
       const filePath = path.join(distDir, urlPath);
       if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
         const ext = path.extname(filePath);
-        res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+        res.writeHead(200, {
+          'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+          Connection: 'close',
+        });
         fs.createReadStream(filePath).pipe(res);
       } else {
-        res.writeHead(404);
+        res.writeHead(404, { Connection: 'close' });
         res.end('Not Found');
       }
     });
@@ -108,6 +114,12 @@ class CdpClient {
         for (const fn of this.listeners.get(msg.method)) fn(msg.params);
       }
     });
+    this.ws.addEventListener('close', () => {
+      for (const { reject } of this.pending.values()) {
+        reject(new Error('CDP WebSocket closed unexpectedly'));
+      }
+      this.pending.clear();
+    });
   }
 
   on(method, fn) {
@@ -115,21 +127,35 @@ class CdpClient {
     this.listeners.get(method).push(fn);
   }
 
-  async send(method, params = {}) {
+  async send(method, params = {}, timeoutMs = 120_000) {
     await this.openPromise;
     const id = this.nextId++;
-    return new Promise((resolve, reject) => {
+    let timer = null;
+    const call = new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       this.ws.send(JSON.stringify({ id, method, params }));
     });
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP timeout (${timeoutMs} ms) in ${method}`));
+      }, timeoutMs);
+    });
+    return Promise.race([call, timeout]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
   }
 
-  async evalJson(expression) {
-    const res = await this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
+  async evalJson(expression, timeoutMs = 120_000) {
+    const res = await this.send(
+      'Runtime.evaluate',
+      {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+      },
+      timeoutMs,
+    );
     if (res.exceptionDetails) {
       throw new Error(
         `Page exception: ${res.exceptionDetails.text} ${res.exceptionDetails.exception?.description ?? ''}`,
@@ -139,7 +165,11 @@ class CdpClient {
   }
 
   close() {
-    this.ws.close();
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -228,7 +258,32 @@ async function main() {
     chromeFlags.push('about:blank');
 
     console.log(`Launching headless Chrome WebGPU (ICD=${lvpIcd ?? 'default'})...`);
-    chrome = spawn(chromeBin, chromeFlags, { env: chromeEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    chrome = spawn(chromeBin, chromeFlags, {
+      env: chromeEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    });
+    const killChromeGroup = () => {
+      if (chrome?.pid) {
+        try {
+          process.kill(-chrome.pid, 'SIGKILL');
+        } catch {
+          try {
+            chrome.kill('SIGKILL');
+          } catch {
+            // already exited
+          }
+        }
+      }
+    };
+    process.on('SIGINT', () => {
+      killChromeGroup();
+      process.exit(130);
+    });
+    process.on('SIGTERM', () => {
+      killChromeGroup();
+      process.exit(143);
+    });
 
     await waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`);
     const pages = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json();
@@ -296,7 +351,28 @@ async function main() {
       throw new Error('Expected non-zero separate main, shadow, and reflection triangles on Simple Terrain');
     }
 
-    await captureAndVerifyFrame(cdp, 'Simple Terrain View 1', captureDir, 'phase1-simple-webgpu-view1.png');
+    await captureAndVerifyFrame(cdp, 'Phase 2 Morning View 1', captureDir, 'phase2-morning-view1.png');
+
+    // Verify Phase 2 Dawn, Noon, and Night lighting states render cleanly without blank frames
+    for (const [label, hours, weather, fname] of [
+      ['Phase 2 Dawn View 3', 5.05, 'mist', 'phase2-dawn-view3.png'],
+      ['Phase 2 Noon View 3', 12.5, 'clear', 'phase2-noon-view3.png'],
+      ['Phase 2 Night View 3', 23.5, 'clear', 'phase2-night-view3.png'],
+    ]) {
+      await cdp.evalJson(`(async () => {
+        window.__LAKE2100__.setView(3);
+        window.__LAKE2100__.setWeather(${JSON.stringify(weather)});
+        window.__LAKE2100__.setTime(${hours});
+        await window.__LAKE2100__.renderFramesAsync(4);
+      })()`);
+      await captureAndVerifyFrame(cdp, label, captureDir, fname);
+    }
+    await cdp.evalJson(`(async () => {
+      window.__LAKE2100__.setView(1);
+      window.__LAKE2100__.setWeather('mist');
+      window.__LAKE2100__.setTime(6.25);
+      await window.__LAKE2100__.renderFramesAsync(3);
+    })()`);
 
     // 20x Performance <-> Quality mode switch zero-leak check (Section 11)
     const leakResult = await cdp.evalJson('window.__LAKE2100__.runModeSwitchLeakTest(20)');
@@ -377,11 +453,11 @@ async function main() {
       }),
     );
     if (
-      afterBenchTel.geometryCount > simpleState.telemetry.geometryCount + 2 ||
-      afterBenchTel.textureCount > simpleState.telemetry.textureCount + 2
+      afterBenchTel.geometryCount > leakResult.afterGeometries + 2 ||
+      afterBenchTel.textureCount > leakResult.afterTextures + 2
     ) {
       throw new Error(
-        `Stress scene resources leaked after teardown: before=(tex:${simpleState.telemetry.textureCount}, geo:${simpleState.telemetry.geometryCount}), after=(tex:${afterBenchTel.textureCount}, geo:${afterBenchTel.geometryCount})`,
+        `Stress scene resources leaked after teardown: baseline=(tex:${leakResult.afterTextures}, geo:${leakResult.afterGeometries}), after=(tex:${afterBenchTel.textureCount}, geo:${afterBenchTel.geometryCount})`,
       );
     }
 
@@ -392,12 +468,20 @@ async function main() {
       );
     }
 
-    console.log('ALL PHASE 1 WEBGPU SMOKE, PIXEL, BUDGET, REPORT & LEAK CHECKS PASSED.');
+    console.log('ALL PHASE 2 WEBGPU SMOKE, PIXEL, BUDGET, REPORT & LEAK CHECKS PASSED.');
   } finally {
     if (cdp) cdp.close();
-    if (chrome) chrome.kill('SIGKILL');
+    if (chrome?.pid) {
+      try {
+        process.kill(-chrome.pid, 'SIGKILL');
+      } catch {
+        chrome.kill('SIGKILL');
+      }
+    }
+    server.closeAllConnections?.();
     server.close();
   }
+  process.exit(0);
 }
 
 main().catch((err) => {

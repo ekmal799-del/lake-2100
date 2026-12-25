@@ -162,33 +162,40 @@ Verified in `node_modules/three/src/nodes/utils/ReflectorNode.js`, `NodeMaterial
 
 ---
 
-## 8. Physically Based Sky, Foliage, LODs & Static Batching
+## 8. Physically Based Sky, Aerial Fog, PMREM IBL, Foliage & Batching
 
-- **`SkyMesh`** (`three/addons/objects/SkyMesh.js`):
-  - Verified uniforms: `sunPosition`, `turbidity`, `rayleigh`, `mieCoefficient`, `mieDirectionalG`, `mieDirectionalGSpread`, `mieColor`, `mieAlbedo`, `absorptionScale`, `absorptionColor`, `sunSize`, `showSunDisc`, plus built-in procedural clouds (`cloudScale`, `cloudSpeed`, `cloudCoverage`, `cloudDensity`, `cloudElevation`).
-  - Note: We will tune `mieColor` / `absorptionColor` / Rayleigh-Mie scattering carefully (and add moon + star dome + aerial perspective) to strictly obey Section 6's color rule: *"Orange and yellow must never dominate a frame. Sunrise and sunset lean to rose and soft violet, with warm colour only close to the sun."*
+- **`SkyMesh` & `SkyNode`** (`three/addons/objects/SkyMesh.js`, verified in source lines 82–939):
+  - `turbidity` is **deprecated since r188** (*"Multiply `mieCoefficient` by `turbidity / 2` instead"*). Do NOT set `sky.turbidity.value` (it emits `warnOnce`).
+  - Active uniforms: `sunPosition`, `rayleigh`, `mieCoefficient`, `mieDirectionalG`, `mieDirectionalGSpread`, `mieColor`, `mieAlbedo`, `absorptionScale`, `absorptionColor`, `sunSize`, `showSunDisc`, plus built-in volumetric 3D cloud slab (`cloudScale`, `cloudSpeed`, `cloudCoverage`, `cloudDensity`, `cloudElevation`).
+  - `SkyMesh` sets `material.fog = false`, `depthWrite = false`, and pushes clip-space `z` to `reversedDepthBuffer ? 0 : position.w`, working natively with `reversedDepthBuffer: true`.
+  - When baking IBL with `PMREMGenerator.fromScene(skyEnvScene)`, set `showSunDisc.value = 0` to prevent bright specular fireflies, then restore `1`.
+  - Tune `absorptionScale` (ozone Chappuis band) and cool-rose `mieColor` at low solar angles so sunrise/sunset lean rose and soft violet with warmth strictly near the sun (Section 6).
+- **Custom Aerial Perspective & Height Mist (`scene.fogNode`, verified in `Fog.js:84-97` & `NodeManager.js:406`):**
+  - `WebGPURenderer` supports arbitrary TSL fog nodes via `scene.fogNode = fog(colorNode, factorNode)` (imported from `three/tsl`).
+  - Combine distance Rayleigh haze + sun-direction Mie glow + analytical exponential low lake mist (`Y = 0..14 m`) in one single TSL node; `SkyMesh` ignores it via `material.fog = false`.
+- **Environment IBL (`PMREMGenerator`, verified in `three.webgpu.js:23652-23740`):**
+  - `fromSceneAsync()` is **deprecated since r181**. After `await renderer.init()`, call `pmrem.fromScene(envScene, sigma)` synchronously and dispose the previous `RenderTarget` before replacing `scene.environment`.
 - **Backlit foliage (`MeshSSSNodeMaterial`):**
   - Exported from `three/webgpu`; provides `thicknessColorNode`, `thicknessDistortionNode`, `thicknessAmbientNode`, `thicknessAttenuationNode`, `thicknessPowerNode`, `thicknessScaleNode` for physically plausible leaf translucency without flat unlit cards.
 - **Pop-free LOD cross-fading (`lodDither`):**
   - `lodDither` is exported from `three/tsl` (verified in `examples/webgpu_lod_transition.html`). Enables screen-door dithered LOD transitions that resolve cleanly under `TAAUNode`.
 - **Far impostors (`Impostor` / `ImpostorAtlas`):**
   - Present in `three/addons/objects/Impostor.js` and `three/addons/utils/ImpostorAtlas.js`, marked **experimental** (and instanced impostors are limited to `MeshletDrawingPipeline`).
-  - **Decision:** For Phase 4 far trees, we will implement a dedicated, instanced octahedral impostor system in `src/vegetation/impostors.ts` backed by a baked atlas (using `InstancedMesh` + TSL octahedral lookup + `lodDither`) so it works seamlessly with our GPU culling, lighting, fog, wind, and reflection pass without relying on experimental APIs.
+  - **Decision:** For Phase 4 far trees, implement a dedicated instanced octahedral impostor system in `src/vegetation/impostors.ts`.
 - **Static rendering optimization (`BundleGroup` & `object.static`):**
-  - `THREE.BundleGroup` (`three/webgpu`) records WebGPU `GPURenderBundle`s to minimize CPU command encoding for static geometry (verified in `webgpu_performance_renderbundle.html`).
-  - `mesh.static = true` enables static transform/binding optimizations (verified in `webgpu_performance.html`).
+  - `THREE.BundleGroup` (`three/webgpu`) records WebGPU `GPURenderBundle`s to minimize CPU command encoding for static geometry.
 - **Interior bounce lighting (`LightProbeGrid` & `LightProbeGridVoxelBaker`):**
-  - Verified in `three/addons/lighting/LightProbeGrid.js` and `LightProbeGridVoxelBaker.js` (`webgpu_baking_lightprobes.html`).
-  - We will evaluate baking normalized sky-visibility + sun-bounce SH coefficients (offline or deterministic startup bake) modulated live by current sky/sun radiance + interior emissive ceiling so interior lighting tracks all 25 time/weather combinations with zero wall light leaks.
+  - Verified in `three/addons/lighting/LightProbeGrid.js` and `LightProbeGridVoxelBaker.js`.
 
 ---
 
 ## 9. Asset Loaders, Compression & Pipeline Precompilation
 
-- **`KTX2Loader`** (`three/addons/loaders/KTX2Loader.js`):
+- **`KTX2Loader` & Multi-Layer `CompressedArrayTexture`** (`three/addons/loaders/KTX2Loader.js:462,725-785`, `WGSLNodeBuilder.js:2473`):
   - `detectSupportAsync()` is **deprecated since r181**. Call `await renderer.init()` first, then `ktx2Loader.detectSupport(renderer)`.
-  - Automatically checks `renderer.hasFeature('texture-compression-astc')` on `WebGPURenderer` and transcodes KTX2 (UASTC/ETC1S) directly to **ASTC** on Adreno 830 (and on VM SwiftShader WebGPU!).
-  - Copy `node_modules/three/examples/jsm/libs/basis/basis_transcoder.{js,wasm}` into `public/libs/basis/` (bundled locally — zero external CDN dependency, works 100% offline in PWA!).
+  - Multi-layer `.ktx2` files (`ktx create --layers N --encode uastc --zstd 18 --generate-mipmap`) are transcoded per-mip, per-layer into a native `THREE.CompressedArrayTexture` (`texture_2d_array<f32>` in WGSL, sampled in TSL via `texture(arrayTex, uv).depth(layerIndex)`).
+  - Packing all 5 terrain ground materials into 3 texture arrays (`albedo`, `normal`, `orm`) uses only **3 texture bindings** instead of 15, staying safely below WebGPU's `16`-texture-per-stage limit alongside CSM shadows and PMREM IBL.
+  - Local `basis_transcoder.{js,wasm}` live in `public/libs/basis/` (zero external CDN dependency, 100% offline PWA).
 - **`MeshoptDecoder`** (`three/addons/libs/meshopt_decoder.module.js`):
   - Bundled inside `three@0.188.0`; attach via `gltfLoader.setMeshoptDecoder(MeshoptDecoder)` for Meshopt-compressed `.glb` assets.
 - **Shader/pipeline precompilation (`renderer.compileAsync`):**
@@ -202,3 +209,20 @@ Verified in `node_modules/three/src/nodes/utils/ReflectorNode.js`, `NodeMaterial
 Verified in `node_modules/three-mesh-bvh/src/index.d.ts`:
 - Supports `MeshBVH`, `SAH` / `CENTER` / `AVERAGE` split strategies, `shapecast` (`intersectsBounds`, `intersectsRange`, `intersectsTriangle`), `closestPointToPoint`, and `StaticGeometryGenerator` (for merging static world/architecture colliders into one single BVH).
 - Does **not** require `SharedArrayBuffer` (`useSharedArrayBuffer` defaults to `false`), complying with Section 2.
+
+---
+
+## 11. Phase 2 Verified WebGPU & TSL Findings
+
+1. **Additive Blending on 3-Channel `rg11b10ufloat` HDR Render Targets (`src/sky-weather/sky.ts`):**
+   - `THREE.AdditiveBlending` configures `BlendFactor::SrcAlpha`, which fails WebGPU pipeline validation on `rg11b10ufloat` targets (*"BlendFactor::SrcAlpha is reading alpha but it is missing from fragment output"*).
+   - **Verified fix:** For additive HDR overlays (such as the night star/Milky Way/Moon sky dome), use `THREE.CustomBlending` with `blendSrc = THREE.OneFactor`, `blendDst = THREE.OneFactor`, `blendSrcAlpha = THREE.OneFactor`, `blendDstAlpha = THREE.OneFactor`, `blendEquation = THREE.AddEquation`, and a `vec3` `colorNode` (no alpha dependence).
+2. **Planar Reflection Right-Handed Camera Basis (`src/water/planar-reflection.ts`):**
+   - Mirroring `virtualCamera.position` and `camForward` across `Y = waterLevelY` requires mirroring `virtualCamera.up` as `(-up.x, +up.y, -up.z)` (`-M(up)`). This preserves screen-right (`+X` stays `+X`) while inverting only screen-up so `screenUV.flipY()` aligns reflection pixels accurately at every camera pitch/yaw angle.
+3. **Zero-Allocation `TAAUNode` History Reset on Instant Time/View Jumps (`src/render/pipeline.ts`):**
+   - `TAAUNode`'s `thinFeature` depth lock evaluates frame-to-frame depth change; when a stationary camera jumps abruptly from Noon to Night (or teleports between fixed views), locked bright horizon edges can bleed across frames.
+   - **Verified fix:** Wrap `taauNode._reprojection.needsHistoryReset` with a one-shot boolean flag (`RenderEngine.resetTaauHistory()`) that returns `true` for one frame to cleanly re-seed history via `_seedMaterial` with zero allocations or shader recompilation.
+4. **`SkyMesh` Linear HDR Exposure & Grazing Alpine CSM Margins (`src/sky-weather/solar.ts`, `src/render/shadows.ts`):**
+   - Three.js `r188` `SkyMesh` emits physically scaled linear HDR radiance requiring lower camera exposure (`~0.44` noon, `~0.58` morning, `~0.70` dawn/dusk, `~0.98` night) and restrained `scene.environmentIntensity` (`0.28–0.38`) so PMREM IBL does not wash out shadowed mountain slopes.
+   - Across an `840 m` alpine basin at low morning sun angles (`10°–16°`), `CSMShadowNode` requires `lightMargin = 260`, `shadow.camera.far = 650`, and `fade = true` to avoid vertical cascade-frustum cutoff seams on flanking hillsides.
+

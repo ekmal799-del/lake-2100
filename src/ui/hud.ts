@@ -1,10 +1,19 @@
 import type { BenchmarkSceneKind, GraphicsModeId } from '../config/types.ts';
+import type { WeatherId } from '../debug/camera-views.ts';
 import type { StickVisualState } from '../player/input.ts';
 import { copyTextSafe } from './error-panel.ts';
+import {
+  createTimeWeatherSection,
+  type TimeSpeedMode,
+  type TimeWeatherSectionHandle,
+} from './time-controls.ts';
 
 export interface HudCallbacks {
   readonly onModeChange: (mode: GraphicsModeId) => void;
   readonly onSceneChange: (scene: BenchmarkSceneKind) => void;
+  readonly onTimeChange: (hours: number) => void;
+  readonly onTimeSpeedChange: (speed: TimeSpeedMode) => void;
+  readonly onWeatherChange: (weather: WeatherId) => void;
   readonly onSensitivityChange: (value: number) => void;
   readonly onBobToggle: (enabled: boolean) => void;
   readonly onStartSimpleBenchmark: () => void;
@@ -21,7 +30,8 @@ export interface HudCallbacks {
  * Minimal Arabic RTL HUD (Section 8 + Section 10 + Phase 0 Correction #4):
  * - Single floating menu button; fades out softly after 4 seconds of inactivity.
  * - Top-layer <dialog> settings panel with >=48px touch targets & safe-area insets.
- * - Separate buttons for Simple Terrain Benchmark, Synthetic Stress Benchmark (1.0x & 0.75x TAAU),
+ * - Time-of-day slider, 5 Section-6 presets, time flow speed, and weather selector.
+ * - Separate buttons for Main World Benchmark, Synthetic Stress Benchmark (1.0x & 0.75x TAAU),
  *   and single-mode user-selected 10-minute Endurance Test.
  * - Prominent "نسخ التقرير" (Copy Report) button on benchmark completion.
  */
@@ -44,6 +54,7 @@ export class LakeHud {
   private readonly benchProgressFill: HTMLDivElement;
 
   private readonly telemetryBox: HTMLDivElement;
+  private readonly timeWeather: TimeWeatherSectionHandle;
   private readonly perfModeBtn: HTMLButtonElement;
   private readonly qualModeBtn: HTMLButtonElement;
   private readonly simpleSceneBtn: HTMLButtonElement;
@@ -63,6 +74,9 @@ export class LakeHud {
     parent: HTMLElement,
     initialMode: GraphicsModeId,
     initialScene: BenchmarkSceneKind,
+    initialTimeHours: number,
+    initialTimeSpeed: TimeSpeedMode,
+    initialWeather: WeatherId,
     callbacks: HudCallbacks,
   ) {
     this.root = document.createElement('div');
@@ -132,13 +146,25 @@ export class LakeHud {
     const header = document.createElement('div');
     header.className = 'drawer-header';
     const h2 = document.createElement('h2');
-    h2.textContent = 'بحيرة 2100 — المرحلة 1';
+    h2.textContent = 'بحيرة 2100 — المرحلة 2';
     const closeDrawerBtn = document.createElement('button');
     closeDrawerBtn.type = 'button';
     closeDrawerBtn.setAttribute('aria-label', 'إغلاق القائمة');
     closeDrawerBtn.textContent = 'إغلاق';
     closeDrawerBtn.addEventListener('click', () => this.settingsDialog.close());
     header.append(h2, closeDrawerBtn);
+
+    // Time-of-day & Sky Weather section (Phase 2)
+    this.timeWeather = createTimeWeatherSection(
+      initialTimeHours,
+      initialTimeSpeed,
+      initialWeather,
+      {
+        onTimeChange: callbacks.onTimeChange,
+        onTimeSpeedChange: callbacks.onTimeSpeedChange,
+        onWeatherChange: callbacks.onWeatherChange,
+      },
+    );
 
     // Graphics mode section
     const modeSec = this.makeSection('وضع الرسوميات');
@@ -155,11 +181,11 @@ export class LakeHud {
     modeRow.append(this.perfModeBtn, this.qualModeBtn);
     modeSec.append(modeRow);
 
-    // Scene switcher (Simple Terrain vs Labelled Synthetic Stress Scene)
-    const sceneSec = this.makeSection('المشهد النشط (المرحلة 1)');
+    // Scene switcher (Main Landscape vs Labelled Synthetic Stress Scene)
+    const sceneSec = this.makeSection('المشهد النشط');
     const sceneRow = document.createElement('div');
     sceneRow.className = 'btn-row';
-    this.simpleSceneBtn = this.makeBtn('أرض الاختبار (المشي)', () => {
+    this.simpleSceneBtn = this.makeBtn('بحيرة 2100 (المشهد الرئيسي)', () => {
       callbacks.onSceneChange('simple-terrain');
       this.setActiveScene('simple-terrain');
     });
@@ -174,7 +200,7 @@ export class LakeHud {
     const benchSec = this.makeSection('اختبارات الأداء والتحمل على الجهاز');
 
     const simpleBenchBtn = this.makeBtn(
-      'اختبار أرض الاختبار (90 ثانية × الوضعين)',
+      'اختبار المشهد الرئيسي (90 ثانية × الوضعين)',
       () => {
         this.settingsDialog.close();
         callbacks.onStartSimpleBenchmark();
@@ -209,7 +235,7 @@ export class LakeHud {
 
     const endurSceneRow = document.createElement('div');
     endurSceneRow.className = 'btn-row';
-    this.endurSimpleBtn = this.makeBtn('على: أرض الاختبار', () => {
+    this.endurSimpleBtn = this.makeBtn('على: المشهد الرئيسي', () => {
       this.enduranceScene = 'simple-terrain';
       this.syncEnduranceButtons();
     });
@@ -285,7 +311,7 @@ export class LakeHud {
     this.telemetryBox.textContent = 'Initializing...';
     telSec.append(this.telemetryBox);
 
-    drawer.append(header, modeSec, sceneSec, benchSec, ctrlSec, telSec);
+    drawer.append(header, this.timeWeather.element, modeSec, sceneSec, benchSec, ctrlSec, telSec);
     this.settingsDialog.append(drawer);
 
     // Report Modal <dialog> with one large "Copy report" button
@@ -375,6 +401,14 @@ export class LakeHud {
     this.simpleSceneBtn.classList.toggle('active-choice', scene === 'simple-terrain');
     this.stressSceneBtn.classList.toggle('active-choice', scene === 'synthetic-stress');
     this.stressBadge.hidden = scene !== 'synthetic-stress';
+  }
+
+  syncTime(hours: number): void {
+    this.timeWeather.syncTime(hours);
+  }
+
+  syncWeather(weather: WeatherId): void {
+    this.timeWeather.syncWeather(weather);
   }
 
   openSettings(): void {

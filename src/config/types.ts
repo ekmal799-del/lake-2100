@@ -61,10 +61,10 @@ export const WORLD_CONSTANTS: WorldConstants = {
   gravityMps2: 18.0,
   fixedStepSec: 1 / 60,
   waterLevelY: 0,
-  // West shore boardwalk (-118, 30) looking east-southeast toward main building (X -43..+3, Z 68..84)
-  startPosition: [-118, 2.2, 30],
+  // West shore boardwalk (-118, 30) looking east-southeast toward south-shore site (X -43..+3, Z 68..84)
+  startPosition: [-118, 1.72, 30],
   startYawRad: -1.16,
-  startPitchRad: -0.04,
+  startPitchRad: -0.02,
   walkRadiusM: 230,
 };
 

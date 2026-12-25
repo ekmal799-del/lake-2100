@@ -1,0 +1,308 @@
+import * as THREE from 'three/webgpu';
+import {
+  abs,
+  cameraPosition,
+  clamp,
+  cos,
+  float,
+  int,
+  length,
+  max,
+  mix,
+  normalize,
+  positionWorld,
+  pow,
+  sin,
+  smoothstep,
+  texture,
+  transformNormalToView,
+  vec2,
+  vec3,
+} from 'three/tsl';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { TERRAIN_HALF_SPAN, TERRAIN_WORLD_SPAN } from './terrain-height.ts';
+
+export interface TerrainMaterialBundle {
+  readonly material: THREE.MeshStandardNodeMaterial;
+  readonly textures: readonly THREE.Texture[];
+  dispose(): void;
+}
+
+/**
+ * Loads all 5 KTX2 terrain assets (transcoded on device to hardware ASTC) and constructs
+ * the unified zero-tiling 5-material alpine ground shader in TSL:
+ *   Layer 0: Forest Floor (pine needles & woodland humus)
+ *   Layer 1: Alpine Moss (damp shaded slopes & moisture pockets)
+ *   Layer 2: Gravel (alluvial fans, lakeside loop trail, stream bed & beach)
+ *   Layer 3: Wet Mud (shoreline transition & drainage hollows)
+ *   Layer 4: Alpine Granite Rock (steep slopes & rocky headland, triplanar projected)
+ *
+ * Uses only 5 total texture bindings (3 CompressedArrayTextures + 2 world maps) to stay
+ * safely below WebGPU's 16-sampled-texture stage limit alongside CSM shadows & PMREM IBL.
+ * Shared TSL nodes hoist splat/macro-normal/ORM fetches once per fragment across albedo,
+ * roughness, and normal outputs. Contains ZERO fragment Discard() instructions.
+ */
+export async function createTerrainMaterial(
+  renderer: THREE.WebGPURenderer,
+  baseUrl: string,
+): Promise<TerrainMaterialBundle> {
+  const loader = new KTX2Loader();
+  loader.setTranscoderPath(`${baseUrl}libs/basis/`);
+  loader.detectSupport(renderer);
+
+  const assetBase = `${baseUrl}assets/terrain/`;
+  const [albedoArr, normalArr, ormArr, splatTex, macroNormalTex] = await Promise.all([
+    loader.loadAsync(`${assetBase}ground-albedo-array.ktx2`),
+    loader.loadAsync(`${assetBase}ground-normal-array.ktx2`),
+    loader.loadAsync(`${assetBase}ground-orm-array.ktx2`),
+    loader.loadAsync(`${assetBase}terrain-splat.ktx2`),
+    loader.loadAsync(`${assetBase}terrain-macro-normal.ktx2`),
+  ]);
+  loader.dispose();
+
+  albedoArr.colorSpace = THREE.SRGBColorSpace;
+  normalArr.colorSpace = THREE.NoColorSpace;
+  ormArr.colorSpace = THREE.NoColorSpace;
+  splatTex.colorSpace = THREE.NoColorSpace;
+  macroNormalTex.colorSpace = THREE.NoColorSpace;
+
+  for (const arr of [albedoArr, normalArr, ormArr]) {
+    arr.wrapS = THREE.RepeatWrapping;
+    arr.wrapT = THREE.RepeatWrapping;
+    arr.anisotropy = 4;
+    arr.needsUpdate = true;
+  }
+  for (const wtex of [splatTex, macroNormalTex]) {
+    wtex.wrapS = THREE.ClampToEdgeWrapping;
+    wtex.wrapT = THREE.ClampToEdgeWrapping;
+    wtex.needsUpdate = true;
+  }
+
+  const material = new THREE.MeshStandardNodeMaterial({
+    roughness: 1.0,
+    metalness: 0.0,
+  });
+  material.name = 'Lake2100 / ErodedAlpineTerrain';
+
+  type Vec2Node = typeof positionWorld.xz;
+
+  // Smooth world-space multi-frequency organic variation (breaks up distant repetition)
+  const macroNoise2 = (p: Vec2Node) => {
+    const a = sin(p.x.mul(0.031).add(cos(p.y.mul(0.027)))).mul(0.5);
+    const b = cos(p.x.mul(0.073).sub(p.y.mul(0.061)).add(1.4)).mul(0.32);
+    const c = sin(p.x.mul(0.145).add(p.y.mul(0.129)).sub(0.8)).mul(0.18);
+    return a.add(b).add(c).mul(0.5).add(0.5);
+  };
+
+  // Dual-scale golden-angle rotated sampler eliminates visible tiling at ALL camera distances
+  const rotUv = (uvIn: Vec2Node, scale: number, offX: number, offY: number) =>
+    vec2(
+      uvIn.x.mul(0.7986).sub(uvIn.y.mul(0.6018)),
+      uvIn.x.mul(0.6018).add(uvIn.y.mul(0.7986)),
+    )
+      .mul(scale)
+      .add(vec2(offX, offY));
+
+  const worldUv = positionWorld.xz
+    .add(TERRAIN_HALF_SPAN)
+    .div(TERRAIN_WORLD_SPAN)
+    .clamp(0.001, 0.999);
+  const splat = texture(splatTex, worldUv);
+  const macroN = normalize(texture(macroNormalTex, worldUv).rgb.mul(2.0).sub(1.0));
+  const camDist = length(positionWorld.sub(cameraPosition));
+  const distBlend = smoothstep(float(14.0), float(95.0), camDist);
+
+  const sampleDualAlbedo = (layer: number, baseScale: number) => {
+    const p = positionWorld.xz;
+    const dLayer = int(layer);
+    const cNear = texture(albedoArr, p.mul(baseScale)).depth(dLayer).rgb;
+    const cFar = texture(
+      albedoArr,
+      rotUv(p, baseScale * 0.29, 0.37 * (layer + 1), 0.71 * (layer + 1)),
+    )
+      .depth(dLayer)
+      .rgb;
+    return mix(cNear, cFar, distBlend);
+  };
+
+  const sampleDualOrm = (layer: number, baseScale: number) => {
+    const p = positionWorld.xz;
+    const dLayer = int(layer);
+    const oNear = texture(ormArr, p.mul(baseScale)).depth(dLayer).rgb;
+    const oFar = texture(
+      ormArr,
+      rotUv(p, baseScale * 0.29, 0.37 * (layer + 1), 0.71 * (layer + 1)),
+    )
+      .depth(dLayer)
+      .rgb;
+    return mix(oNear, oFar, distBlend);
+  };
+
+  const sampleDualNormalXY = (layer: number, baseScale: number) => {
+    const p = positionWorld.xz;
+    const dLayer = int(layer);
+    const nNear = texture(normalArr, p.mul(baseScale)).depth(dLayer).xy.mul(2.0).sub(1.0);
+    const nFar = texture(
+      normalArr,
+      rotUv(p, baseScale * 0.29, 0.37 * (layer + 1), 0.71 * (layer + 1)),
+    )
+      .depth(dLayer)
+      .xy.mul(2.0)
+      .sub(1.0);
+    return mix(nNear, nFar, distBlend);
+  };
+
+  // Triplanar weights for steep alpine rock cliffs (layer 4) so vertical faces NEVER stretch
+  const triW = pow(abs(macroN), vec3(4.0));
+  const triNorm = triW.div(max(triW.x.add(triW.y).add(triW.z), float(0.0001)));
+  const rockScale = float(0.11);
+  const rockLayer = int(4);
+
+  const o0 = sampleDualOrm(0, 0.28);
+  const o1 = sampleDualOrm(1, 0.24);
+  const o2 = sampleDualOrm(2, 0.34);
+  const o3 = sampleDualOrm(3, 0.3);
+  const o4 = texture(ormArr, positionWorld.zy.mul(rockScale))
+    .depth(rockLayer)
+    .rgb.mul(triNorm.x)
+    .add(texture(ormArr, positionWorld.xz.mul(rockScale)).depth(rockLayer).rgb.mul(triNorm.y))
+    .add(texture(ormArr, positionWorld.xy.mul(rockScale)).depth(rockLayer).rgb.mul(triNorm.z));
+
+  // Shared geological weight evaluation (hoisted once across albedo, roughness, and normal)
+  const moisture = splat.r;
+  const sediment = splat.g;
+  const pathMask = splat.b;
+  const y = positionWorld.y;
+  const slope = clamp(float(1.0).sub(macroN.y), 0.0, 1.0);
+  const patchNoise = macroNoise2(positionWorld.xz);
+  const patchFine = macroNoise2(positionWorld.xz.mul(2.3).add(vec2(130.0, -70.0)));
+  const strataBand = sin(
+    y.mul(0.24).add(sin(positionWorld.x.mul(0.025).sub(positionWorld.z.mul(0.019))).mul(2.1)),
+  )
+    .mul(0.5)
+    .add(0.5);
+
+  // 4: Alpine granite bedrock on genuinely steep cliffs (>30 deg) & rugged crag outcrops,
+  // modulated by macro noise so gullies transition organically instead of uniform grey stripes
+  const cliffOnset = smoothstep(0.19, 0.44, slope.add(patchNoise.sub(0.5).mul(0.08)));
+  const rockScore = cliffOnset
+    .mul(1.22)
+    .add(smoothstep(48.0, 92.0, y).mul(0.38))
+    .add(o4.b.mul(0.24));
+
+  // 3: Wet mud strictly in shallow damp flats (modulated organically so rocky shores stay rocky)
+  const shoreMud = smoothstep(1.15, -0.35, y)
+    .mul(float(0.55).add(patchFine.mul(0.45)))
+    .mul(float(1.0).sub(smoothstep(0.14, 0.28, slope)));
+  const hollowMud = smoothstep(0.72, 0.96, moisture)
+    .mul(0.45)
+    .mul(float(1.0).sub(smoothstep(0.15, 0.3, slope)));
+  const mudScore = max(shoreMud, hollowMud).add(o3.b.mul(0.16));
+
+  // 2: Natural alpine gravel strictly along loop path, alluvial stream fans, and patchy bays
+  const bayPatch = smoothstep(0.32, 0.78, patchNoise);
+  const beachBand = smoothstep(1.6, 0.3, abs(y.sub(0.45)))
+    .mul(0.44)
+    .mul(bayPatch.add(sediment.mul(0.6)).clamp(0.0, 1.0));
+  const gravelScore = pathMask
+    .mul(1.38)
+    .add(sediment.mul(0.68))
+    .add(beachBand)
+    .add(o2.b.mul(0.2));
+
+  // 1: Rich boreal moss on moist shaded hills and north-facing slopes (reaches near damp shore)
+  const northBias = clamp(macroN.z.negate().mul(0.5).add(0.5), 0.0, 1.0);
+  const mossScore = smoothstep(
+    0.22,
+    0.78,
+    moisture.mul(0.65).add(northBias.mul(0.35)).add(patchNoise.mul(0.4)),
+  )
+    .mul(smoothstep(0.18, 1.4, y))
+    .mul(float(1.0).sub(smoothstep(0.26, 0.48, slope)))
+    .mul(0.95)
+    .add(o1.b.mul(0.22));
+
+  // 0: Pine-needle forest floor across rolling woodland slopes & benches
+  const forestScore = float(0.54)
+    .add(patchFine.mul(0.24))
+    .mul(smoothstep(0.15, 1.6, y))
+    .mul(float(1.0).sub(smoothstep(0.24, 0.46, slope)))
+    .add(o0.b.mul(0.2));
+
+  const maxScore = max(max(max(forestScore, mossScore), max(gravelScore, mudScore)), rockScore);
+  const sharpness = float(0.28);
+  const rw0 = max(forestScore.sub(maxScore.sub(sharpness)), float(0.0));
+  const rw1 = max(mossScore.sub(maxScore.sub(sharpness)), float(0.0));
+  const rw2 = max(gravelScore.sub(maxScore.sub(sharpness)), float(0.0));
+  const rw3 = max(mudScore.sub(maxScore.sub(sharpness)), float(0.0));
+  const rw4 = max(rockScore.sub(maxScore.sub(sharpness)), float(0.0));
+  const wSum = max(rw0.add(rw1).add(rw2).add(rw3).add(rw4), float(0.0001));
+
+  const w0 = rw0.div(wSum);
+  const w1 = rw1.div(wSum);
+  const w2 = rw2.div(wSum);
+  const w3 = rw3.div(wSum);
+  const w4 = rw4.div(wSum);
+
+  // Calibrated physically realistic linear albedos (deep boreal earth, mossy turf, dark alpine gneiss)
+  const c0 = sampleDualAlbedo(0, 0.28).mul(vec3(0.68, 0.72, 0.62));
+  const c1 = sampleDualAlbedo(1, 0.24).mul(vec3(0.62, 0.7, 0.56));
+  const c2 = sampleDualAlbedo(2, 0.34).mul(vec3(0.64, 0.65, 0.63));
+  const c3 = sampleDualAlbedo(3, 0.3).mul(vec3(0.56, 0.56, 0.52));
+  const rockTri = texture(albedoArr, positionWorld.zy.mul(rockScale))
+    .depth(rockLayer)
+    .rgb.mul(triNorm.x)
+    .add(texture(albedoArr, positionWorld.xz.mul(rockScale)).depth(rockLayer).rgb.mul(triNorm.y))
+    .add(texture(albedoArr, positionWorld.xy.mul(rockScale)).depth(rockLayer).rgb.mul(triNorm.z));
+  const rockFar = texture(albedoArr, rotUv(positionWorld.xz, 0.038, 0.41, 0.19)).depth(rockLayer).rgb;
+  const rockStrataTint = mix(vec3(0.4, 0.43, 0.46), vec3(0.62, 0.64, 0.66), strataBand);
+  const c4 = mix(rockTri, rockFar, float(0.32)).mul(rockStrataTint);
+
+  const baseAlbedo = c0.mul(w0).add(c1.mul(w1)).add(c2.mul(w2)).add(c3.mul(w3)).add(c4.mul(w4));
+  const macroTint = mix(vec3(0.82, 0.88, 0.84), vec3(1.08, 1.05, 0.97), patchNoise);
+  const microAo = o0.r.mul(w0).add(o1.r.mul(w1)).add(o2.r.mul(w2)).add(o3.r.mul(w3)).add(o4.r.mul(w4));
+  const cavityAo = mix(float(0.34), float(1.0), splat.a);
+  const totalAo = mix(float(0.55), float(1.0), microAo).mul(cavityAo);
+
+  const wetness = smoothstep(float(0.68), float(0.02), y);
+  const wetDarken = mix(float(1.0), float(0.42), wetness);
+  const submerge = smoothstep(float(0.0), float(-2.5), y);
+  const litAlbedo = baseAlbedo.mul(macroTint).mul(totalAo).mul(wetDarken);
+  material.colorNode = mix(litAlbedo, litAlbedo.mul(vec3(0.4, 0.6, 0.65)), submerge.mul(0.7));
+
+  // Roughness output (wet shoreline gets damp sheen ~0.28)
+  const baseRough = o0.g
+    .mul(w0)
+    .add(o1.g.mul(w1))
+    .add(o2.g.mul(w2))
+    .add(o3.g.mul(w3))
+    .add(o4.g.mul(w4))
+    .clamp(0.48, 0.97);
+  const shoreFilm = smoothstep(float(0.75), float(0.04), y);
+  material.roughnessNode = mix(baseRough, float(0.28), shoreFilm.mul(0.85));
+
+  // Perturbed world normal (eroded 512x512 macro normal + crisp micro normal detail)
+  const detailFade = float(1.0).sub(smoothstep(float(55.0), float(210.0), camDist));
+  const detailXY = sampleDualNormalXY(0, 0.28)
+    .mul(w0)
+    .add(sampleDualNormalXY(1, 0.24).mul(w1))
+    .add(sampleDualNormalXY(2, 0.34).mul(w2))
+    .add(sampleDualNormalXY(3, 0.3).mul(w3))
+    .add(sampleDualNormalXY(4, 0.11).mul(w4))
+    .mul(detailFade.mul(0.68));
+  const perturbedWorldN = normalize(
+    vec3(macroN.x.add(detailXY.x), macroN.y, macroN.z.add(detailXY.y)),
+  );
+  material.normalNode = normalize(transformNormalToView(perturbedWorldN));
+
+  const textures = [albedoArr, normalArr, ormArr, splatTex, macroNormalTex] as const;
+
+  return {
+    material,
+    textures,
+    dispose() {
+      material.dispose();
+      for (const tex of textures) tex.dispose();
+    },
+  };
+}

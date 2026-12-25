@@ -38,7 +38,7 @@ export class CachedCSMShadowNode extends CSMShadowNode {
       cascades: config.csmCascades,
       maxFar: config.csmMaxFar,
       mode: 'practical',
-      lightMargin: 120,
+      lightMargin: 260,
     });
     this.fade = true;
     this.cachedFromCascade = config.csmCachedFromCascade;
@@ -54,7 +54,7 @@ export class CachedCSMShadowNode extends CSMShadowNode {
       shadow.bias = -0.0004;
       shadow.normalBias = 0.03;
       shadow.camera.near = 1;
-      shadow.camera.far = 420;
+      shadow.camera.far = 650;
       shadow.autoUpdate = i < this.cachedFromCascade;
       shadow.needsUpdate = true;
     }

@@ -32,7 +32,7 @@ export class PlanarReflectionPass {
   private readonly virtualCamera = new THREE.PerspectiveCamera();
   readonly waterClipPlane = new THREE.Plane(
     new THREE.Vector3(0, 1, 0),
-    -WORLD_CONSTANTS.waterLevelY + 0.04,
+    -WORLD_CONSTANTS.waterLevelY + 0.03,
   );
   private readonly fallbackReflectionMaterial: THREE.MeshLambertNodeMaterial;
 
@@ -124,8 +124,11 @@ export class PlanarReflectionPass {
     this.camForward.y = -this.camForward.y;
     this.camTarget.copy(this.camPos).add(this.camForward);
 
+    // Right-handed mirrored basis: keep camRight aligned with mainCamera right (+X stays +X)
+    // and invert screen-up (-M(up) = (-up.x, +up.y, -up.z)) so screenUV.flipY() maps exact pixels.
     this.camUp.set(0, 1, 0).applyQuaternion(mainCamera.quaternion);
-    this.camUp.y = -this.camUp.y;
+    this.camUp.x = -this.camUp.x;
+    this.camUp.z = -this.camUp.z;
 
     this.virtualCamera.fov = mainCamera.fov;
     this.virtualCamera.aspect = mainCamera.aspect;

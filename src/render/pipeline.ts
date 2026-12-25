@@ -10,6 +10,7 @@ import { PlanarReflectionPass, type ReflectionPassMetrics } from '../water/plana
 interface TaauInternals {
   _historyRenderTarget?: THREE.RenderTarget;
   _resolveRenderTarget?: THREE.RenderTarget;
+  _reprojection?: { needsHistoryReset?: () => boolean };
   updateBefore?: (frame: unknown) => void;
 }
 
@@ -88,6 +89,7 @@ export class RenderEngine {
   private lastMainDrawCalls = 0;
   private lastShadowDrawCalls = 0;
   private lastReflectionDrawCalls = 0;
+  private taauNeedsHistoryReset = false;
 
   private readonly drawingSize = new THREE.Vector2();
   private deviceLostCallback: ((reason: string) => void) | null = null;
@@ -179,6 +181,7 @@ export class RenderEngine {
   getOutputScale(): OutputScaleOption { return this.outputScale; }
   getResolutionScale(): number { return this.resolutionScale; }
   resetProfilerStats(): void { this.profiler?.resetStats(); }
+  resetTaauHistory(): void { this.taauNeedsHistoryReset = true; }
   getLatestGpuMs(): number | null { return this.profiler?.getLatestTotalMs() ?? null; }
 
   setOutputScale(scale: OutputScaleOption): void {
@@ -265,8 +268,8 @@ export class RenderEngine {
     const taauNode = taau(scenePassColor, scenePassDepth, scenePassVelocity, this.activeCamera);
 
     // Upgrade TAAU history & resolve buffers to rg11b10ufloat (4 Bpp vs 8 Bpp) when supported
+    const taauInternals = taauNode as unknown as TaauInternals;
     if (this.useRg11b10) {
-      const taauInternals = taauNode as unknown as TaauInternals;
       const targets = [taauInternals._historyRenderTarget, taauInternals._resolveRenderTarget];
       for (const rt of targets) {
         if (!rt) continue;
@@ -274,6 +277,19 @@ export class RenderEngine {
         rt.texture.type = THREE.UnsignedInt101111Type;
         rt.texture.needsUpdate = true;
       }
+    }
+
+    // Zero-allocation one-shot history re-seed on time-of-day jumps or camera teleports
+    const reproj = taauInternals._reprojection;
+    if (reproj && typeof reproj.needsHistoryReset === 'function') {
+      const origNeedsReset = reproj.needsHistoryReset.bind(reproj);
+      reproj.needsHistoryReset = () => {
+        if (this.taauNeedsHistoryReset) {
+          this.taauNeedsHistoryReset = false;
+          return true;
+        }
+        return origNeedsReset();
+      };
     }
 
     // Wrap updateBefore hooks to measure exact per-pass GPU timestamps (Scene+Shadow vs TAAU)
