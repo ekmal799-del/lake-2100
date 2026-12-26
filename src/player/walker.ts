@@ -127,6 +127,7 @@ export class WalkerController {
 
     this.euler.set(this.pitchRad, this.yawRad, 0, 'YXZ');
     camera.quaternion.setFromEuler(this.euler);
+    camera.updateMatrixWorld();
   }
 
   getFeetPosition(out: THREE.Vector3): THREE.Vector3 {

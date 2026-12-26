@@ -90,6 +90,7 @@ export class RenderEngine {
   private taauBypass = false;
   private onBeforeReflection: (() => void) | null = null;
   private onAfterReflection: (() => void) | null = null;
+  private terrainHeightTexture: THREE.DataTexture | null = null;
 
   private readonly drawingSize = new THREE.Vector2();
   private deviceLostCallback: ((reason: string) => void) | null = null;
@@ -187,6 +188,9 @@ export class RenderEngine {
   setReflectionHooks(onBefore: (() => void) | null, onAfter: (() => void) | null): void {
     this.onBeforeReflection = onBefore;
     this.onAfterReflection = onAfter;
+  }
+  setTerrainHeightTexture(tex: THREE.DataTexture | null): void {
+    this.terrainHeightTexture = tex;
   }
   setTaauBypass(bypass: boolean): void {
     if (this.taauBypass === bypass) return;
@@ -330,7 +334,12 @@ export class RenderEngine {
     const baseOut = this.taauBypass ? scenePassColor : taauNode;
     const reflDepthTex = this.reflectionPass?.getDepthTexture() ?? null;
     pipeline.outputNode = reflDepthTex
-      ? this.reflectedSunPass.applyToNode(baseOut, scenePassDepth, reflDepthTex)
+      ? this.reflectedSunPass.applyToNode(
+          baseOut,
+          scenePassDepth,
+          reflDepthTex,
+          this.terrainHeightTexture,
+        )
       : baseOut;
     pipeline.needsUpdate = true;
 

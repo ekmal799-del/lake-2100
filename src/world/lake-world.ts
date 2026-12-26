@@ -23,6 +23,7 @@ export interface LakeWorldHandle {
   readonly scene: THREE.Scene;
   readonly collider: CapsuleCollider;
   readonly heightfield: TerrainHeightfield;
+  readonly gpuHeightTexture: THREE.DataTexture;
   readonly atmosphere: AtmosphereSystem;
   readonly shadowNode: CachedCSMShadowNode;
   readonly reflectionClipGroup: THREE.ClippingGroup;
@@ -236,6 +237,7 @@ export async function createLakeWorld(
     scene,
     collider,
     heightfield,
+    gpuHeightTexture: gpuHeightTex,
     atmosphere,
     get shadowNode() {
       return shadowNode;

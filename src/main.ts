@@ -72,9 +72,7 @@ async function bootstrap(): Promise<void> {
 
   const pacer = new FramePacer(currentMode);
   const drs = new DrsController(currentConfig);
-  if (activeViewId !== null || urlParams.freeze) {
-    drs.setLocked(true);
-  }
+  if (activeViewId !== null || urlParams.freeze) drs.setLocked(true);
 
   loadStatus.textContent = 'جاري تحميل تضاريس البحيرة وخامات KTX2 والسماء...';
   const lakeWorld: LakeWorldHandle = await createLakeWorld(
@@ -86,6 +84,7 @@ async function bootstrap(): Promise<void> {
     currentTimeHours,
     currentWeather,
   );
+  renderEngine.setTerrainHeightTexture(lakeWorld.gpuHeightTexture);
   let stressScene: SyntheticStressSceneHandle | null = null;
   let activeShadowTelemetry: ShadowTelemetrySource = lakeWorld.shadowNode;
   let activeClipGroup: THREE.ClippingGroup = lakeWorld.reflectionClipGroup;
