@@ -1,22 +1,10 @@
 import * as THREE from 'three/webgpu';
-import {
-  Fn,
-  clamp,
-  cos,
-  float,
-  mix,
-  normalWorld,
-  normalize,
-  positionWorld,
-  sin,
-  smoothstep,
-  transformNormalToView,
-  uniform,
-  vec3,
-} from 'three/tsl';
+import { uniform, vec3 } from 'three/tsl';
 import { REFLECTION_LAYER } from '../config/types.ts';
 import { DisposableRegistry } from '../core/lifecycle.ts';
+import { createFarRidgeMaterial } from './far-ridge-material.ts';
 import { TERRAIN_HALF_SPAN, type TerrainHeightfield } from './terrain-height.ts';
+import type { TerrainGroundTextureArrays, TerrainReliefTextures } from './terrain-material.ts';
 
 export interface FarRidgesHandle {
   readonly group: THREE.Group;
@@ -108,128 +96,107 @@ export function sampleFarRidgeHeight(
   return edgeH * (1 - smoothBlend) + Math.max(edgeH * 0.65, mountainH) * smoothBlend;
 }
 
+const RIDGE_SECTORS = 8;
+const ANGULAR_SEGS_PER_SECTOR = 96;
+const RADIAL_SEGS = 88;
+const RIDGE_OUTER_RADIUS_M = 4150;
+
+/** Builds the ridge ring as sectors whose shared border vertices and normals match exactly. */
+export function buildRidgeSectors(heightfield: TerrainHeightfield): THREE.BufferGeometry[] {
+  const columns = RIDGE_SECTORS * ANGULAR_SEGS_PER_SECTOR;
+  const rows = RADIAL_SEGS + 1;
+  const grid = new Float32Array(columns * rows * 3);
+
+  for (let ia = 0; ia < columns; ia += 1) {
+    const theta = (ia / columns) * Math.PI * 2;
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
+    const innerR = (TERRAIN_HALF_SPAN - 14) / Math.max(Math.abs(cosT), Math.abs(sinT));
+    for (let ir = 0; ir < rows; ir += 1) {
+      const r = innerR + (RIDGE_OUTER_RADIUS_M - innerR) * Math.pow(ir / RADIAL_SEGS, 1.88);
+      const wx = cosT * r;
+      const wz = sinT * r;
+      const wy = sampleFarRidgeHeight(wx, wz, heightfield) - (ir === 0 ? 0.45 : 0);
+      grid.set([wx, wy, wz], (ir * columns + ia) * 3);
+    }
+  }
+
+  const at = (ia: number, ir: number, axis: number): number =>
+    grid[(ir * columns + ((ia + columns) % columns)) * 3 + axis] ?? 0;
+
+  const sectors: THREE.BufferGeometry[] = [];
+  const stride = ANGULAR_SEGS_PER_SECTOR + 1;
+  for (let s = 0; s < RIDGE_SECTORS; s += 1) {
+    const positions = new Float32Array(stride * rows * 3);
+    const normals = new Float32Array(stride * rows * 3);
+    let v = 0;
+    for (let ir = 0; ir < rows; ir += 1) {
+      const r0 = Math.max(0, ir - 1);
+      const r1 = Math.min(RADIAL_SEGS, ir + 1);
+      for (let k = 0; k < stride; k += 1) {
+        const ia = s * ANGULAR_SEGS_PER_SECTOR + k;
+        // Normal = angular tangent x radial tangent (points up), from the whole ring's grid
+        const ax = at(ia + 1, ir, 0) - at(ia - 1, ir, 0);
+        const ay = at(ia + 1, ir, 1) - at(ia - 1, ir, 1);
+        const az = at(ia + 1, ir, 2) - at(ia - 1, ir, 2);
+        const bx = at(ia, r1, 0) - at(ia, r0, 0);
+        const by = at(ia, r1, 1) - at(ia, r0, 1);
+        const bz = at(ia, r1, 2) - at(ia, r0, 2);
+        const nx = ay * bz - az * by;
+        const ny = az * bx - ax * bz;
+        const nz = ax * by - ay * bx;
+        const len = Math.hypot(nx, ny, nz) || 1;
+        positions.set([at(ia, ir, 0), at(ia, ir, 1), at(ia, ir, 2)], v);
+        normals.set([nx / len, ny / len, nz / len], v);
+        v += 3;
+      }
+    }
+
+    const indices: number[] = [];
+    for (let ir = 0; ir < RADIAL_SEGS; ir += 1) {
+      for (let k = 0; k < ANGULAR_SEGS_PER_SECTOR; k += 1) {
+        const a = ir * stride + k;
+        const c = a + stride;
+        // Counter-clockwise when viewed from +Y
+        indices.push(a, a + 1, c, a + 1, c + 1, c);
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    geometry.setIndex(indices);
+    geometry.computeBoundingSphere();
+    sectors.push(geometry);
+  }
+  return sectors;
+}
+
 /**
  * Builds the 400 m -> 4,000 m layered alpine mountain amphitheater + the three very slender
  * distant towers on the northern ridge at ~1.6 km (Section 3: "quiet silhouettes, not a skyline").
  */
 export function createFarRidgesAndTowers(
   heightfield: TerrainHeightfield,
-  isQuality: boolean,
+  ground: TerrainGroundTextureArrays,
+  relief: TerrainReliefTextures,
 ): FarRidgesHandle {
   const disposables = new DisposableRegistry();
   const group = new THREE.Group();
   group.name = 'Lake2100 / FarRidgesAndTowers';
 
-  // 1. Annular radial mountain mesh seamlessly overlapping the 840 m square terrain border
-  const angularSegs = isQuality ? 240 : 180;
-  const radialSegs = isQuality ? 64 : 48;
-
-  const positions: number[] = [];
-  const indices: number[] = [];
-
-  for (let ir = 0; ir <= radialSegs; ir += 1) {
-    const t = ir / radialSegs;
-    const rScale = Math.pow(t, 1.88);
-    for (let ia = 0; ia <= angularSegs; ia += 1) {
-      const theta = (ia / angularSegs) * Math.PI * 2;
-      const cosT = Math.cos(theta);
-      const sinT = Math.sin(theta);
-
-      const boxDenom = Math.max(Math.abs(cosT), Math.abs(sinT), 1e-4);
-      const innerR = (TERRAIN_HALF_SPAN - 14) / boxDenom;
-      const outerR = 4150;
-      const r = innerR + (outerR - innerR) * rScale;
-
-      const wx = cosT * r;
-      const wz = sinT * r;
-      let wy = sampleFarRidgeHeight(wx, wz, heightfield);
-      if (ir === 0) wy -= 0.45;
-      positions.push(wx, wy, wz);
-    }
+  // 1. Annular mountain mesh overlapping the 840 m square terrain border, split into frustum-culled
+  // sectors: only the ones in view cost triangles, which pays for a silhouette fine enough to read
+  // as rock instead of straight polygon edges.
+  const ridgeMat = disposables.track(createFarRidgeMaterial(ground, relief));
+  for (const geometry of buildRidgeSectors(heightfield)) {
+    disposables.track(geometry);
+    const sector = new THREE.Mesh(geometry, ridgeMat);
+    sector.name = 'FarRidgeSector';
+    sector.receiveShadow = false;
+    sector.castShadow = false;
+    sector.layers.enable(REFLECTION_LAYER);
+    group.add(sector);
   }
-
-  const ringStride = angularSegs + 1;
-  for (let ir = 0; ir < radialSegs; ir += 1) {
-    for (let ia = 0; ia < angularSegs; ia += 1) {
-      const a = ir * ringStride + ia;
-      const b = a + 1;
-      const c = a + ringStride;
-      const d = c + 1;
-      // Counter-clockwise when viewed from +Y so vertex normals point UP and front faces render cleanly
-      indices.push(a, b, c, b, d, c);
-    }
-  }
-
-  const ridgeGeom = disposables.track(new THREE.BufferGeometry());
-  ridgeGeom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  ridgeGeom.setIndex(indices);
-  ridgeGeom.computeVertexNormals();
-  ridgeGeom.computeBoundingSphere();
-
-  // TSL forested-alpine ridge shader: chiseled sunlit granite facets & deep spruce-pine slopes
-  const ridgeMat = disposables.track(
-    new THREE.MeshStandardNodeMaterial({ roughness: 0.92, metalness: 0.0 }),
-  );
-  ridgeMat.colorNode = Fn(() => {
-    const y = positionWorld.y;
-    const slope = clamp(float(1.0).sub(normalWorld.y), 0.0, 1.0);
-    const strata = sin(
-      positionWorld.y
-        .mul(0.085)
-        .add(cos(positionWorld.x.mul(0.007).add(positionWorld.z.mul(0.006))).mul(3.2)),
-    )
-      .mul(0.5)
-      .add(0.5);
-    const facet = sin(positionWorld.x.mul(0.024).sub(positionWorld.z.mul(0.019)))
-      .mul(cos(positionWorld.x.mul(0.017).add(positionWorld.z.mul(0.027))))
-      .mul(0.5)
-      .add(0.5);
-    const canopyPatch = sin(positionWorld.x.mul(0.011).sub(positionWorld.z.mul(0.009)))
-      .mul(cos(positionWorld.x.mul(0.019).add(positionWorld.z.mul(0.017))))
-      .mul(0.5)
-      .add(0.5);
-
-    const darkConifer = vec3(0.036, 0.06, 0.04);
-    const midConifer = vec3(0.066, 0.096, 0.06);
-    const forestCol = mix(darkConifer, midConifer, canopyPatch);
-
-    const darkGranite = vec3(0.085, 0.095, 0.108);
-    const paleGranite = vec3(0.225, 0.24, 0.258);
-    const rockCol = mix(darkGranite, paleGranite, strata.mul(0.55).add(facet.mul(0.32)).add(0.1));
-
-    const rockWeight = clamp(
-      smoothstep(float(0.15), float(0.38), slope).add(
-        smoothstep(float(165.0), float(310.0), y).mul(0.85),
-      ),
-      0.0,
-      1.0,
-    );
-    return mix(forestCol, rockCol, rockWeight);
-  })();
-
-  // Procedural chiseled rocky facet normal perturbation on distant mountain faces
-  ridgeMat.normalNode = Fn(() => {
-    const slope = clamp(float(1.0).sub(normalWorld.y), 0.0, 1.0);
-    const rockAmt = smoothstep(float(0.12), float(0.42), slope).mul(0.38);
-    const gx = cos(positionWorld.x.mul(0.031).add(positionWorld.y.mul(0.048)))
-      .mul(0.6)
-      .add(sin(positionWorld.z.mul(0.053).sub(positionWorld.x.mul(0.041))).mul(0.4))
-      .mul(rockAmt);
-    const gz = sin(positionWorld.z.mul(0.033).add(positionWorld.y.mul(0.044)))
-      .mul(0.6)
-      .add(cos(positionWorld.x.mul(0.049).add(positionWorld.z.mul(0.037))).mul(0.4))
-      .mul(rockAmt);
-    const perturbed = normalize(
-      vec3(normalWorld.x.add(gx), normalWorld.y, normalWorld.z.add(gz)),
-    );
-    return normalize(transformNormalToView(perturbed));
-  })();
-
-  const ridgeMesh = new THREE.Mesh(ridgeGeom, ridgeMat);
-  ridgeMesh.receiveShadow = false;
-  ridgeMesh.castShadow = false;
-  ridgeMesh.layers.enable(REFLECTION_LAYER);
-  group.add(ridgeMesh);
 
   // 2. Three very slender distant architectural towers on the northern ridge (~1.6 km away, Z ~ -1600 m)
   const towerMat = disposables.track(

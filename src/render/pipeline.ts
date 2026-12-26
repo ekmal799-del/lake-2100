@@ -8,6 +8,7 @@ import { PassGpuProfiler, type PassTimingsSnapshot } from './gpu-timer.ts';
 import { PlanarReflectionPass, type ReflectionPassMetrics } from '../water/planar-reflection.ts';
 import { createReflectedSunPass } from '../water/reflected-sun-pass.ts';
 import { captureWebGpuSwapchainPngAsync } from './swapchain-capture.ts';
+import { temporalLodBias, uTemporalLodBias } from './texture-lod.ts';
 
 interface TaauInternals {
   _historyRenderTarget?: THREE.RenderTarget;
@@ -227,7 +228,9 @@ export class RenderEngine {
    */
   private syncInternalPassScale(): void {
     if (!this.scenePass) return;
-    this.scenePass.setResolutionScale(Math.min(1.0, this.resolutionScale / this.outputScale));
+    const passScale = Math.min(1.0, this.resolutionScale / this.outputScale);
+    this.scenePass.setResolutionScale(passScale);
+    uTemporalLodBias.value = this.taauBypass ? 0 : temporalLodBias(passScale);
   }
 
   setResolutionScale(scale: number): void {

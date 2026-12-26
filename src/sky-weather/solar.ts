@@ -184,8 +184,13 @@ export function evaluateAtmosphereState(
     const noonWhite: RgbTuple = { r: 0.98, g: 0.99, b: 1.0 };
     const lowToMid = mixRgb(horizonRose, morningIvory, smoothstep(0.0, 15.0, alt));
     keyColor = mixRgb(lowToMid, noonWhite, highNoonFactor);
-    // Strong direct sunlight gives crisp alpine ridge relief & shadow definition under 0.44..0.68 exposure
-    const baseSunPower = lerp(0.95, 3.4, smoothstep(-1.5, 16.0, alt)) + highNoonFactor * 1.1;
+    // Strong direct sunlight gives crisp alpine ridge relief & shadow definition under 0.44..0.68 exposure.
+    // The high-sun term keeps direct light well above sky fill, as on a real clear day; without it open
+    // slopes read as overcast. Dawn and dusk (sun below 8 deg) are untouched.
+    const baseSunPower =
+      lerp(0.95, 3.4, smoothstep(-1.5, 16.0, alt)) +
+      smoothstep(8.0, 38.0, alt) * 2.4 +
+      highNoonFactor * 1.1;
     keyIntensity = baseSunPower * weatherSunAtten;
   } else {
     keyDirection = {
@@ -240,7 +245,7 @@ export function evaluateAtmosphereState(
     twilightBand,
   );
 
-  const aerialDensity = isOvercast ? 0.00042 : isMist ? 0.0003 : 0.00022;
+  const aerialDensity = isOvercast ? 0.00042 : isMist ? 0.00028 : 0.00016;
 
   // Delicate low lake mist (Y = 0..8.5 m): clings subtly over water without washing out entire hills
   const morningMistBias = smoothstep(-4.0, 8.0, alt) * (1.0 - smoothstep(16.0, 34.0, alt));

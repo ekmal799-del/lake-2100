@@ -1,11 +1,13 @@
 import * as THREE from 'three/webgpu';
+import heightfieldUrl from '../assets/terrain/heightfield.bin?url';
 import { clamp } from '../core/math.ts';
 
 export const TERRAIN_GRID_SIZE = 1024;
 export const TERRAIN_WORLD_SPAN = 840; // [-420, +420] m
 export const TERRAIN_HALF_SPAN = TERRAIN_WORLD_SPAN * 0.5;
+/** Uint16 encoding range of heightfield.bin; must equal MIN_H / MAX_H in scripts/generate-terrain.mjs. */
 export const TERRAIN_MIN_H = -12.0;
-export const TERRAIN_MAX_H = 120.0;
+export const TERRAIN_MAX_H = 72.0;
 
 /**
  * High-precision CPU terrain heightfield loaded from baked Uint16 heightfield.bin (512^2 or 1024^2).
@@ -25,12 +27,15 @@ export class TerrainHeightfield {
     this.heights = heights;
   }
 
-  static async load(url: string): Promise<TerrainHeightfield> {
-    const res = await fetch(url);
+  static async load(): Promise<TerrainHeightfield> {
+    const res = await fetch(heightfieldUrl);
     if (!res.ok) {
-      throw new Error(`Failed to fetch terrain heightfield (${res.status}): ${url}`);
+      throw new Error(`Failed to fetch terrain heightfield (${res.status}): ${heightfieldUrl}`);
     }
-    const buf = await res.arrayBuffer();
+    return TerrainHeightfield.decode(await res.arrayBuffer());
+  }
+
+  static decode(buf: ArrayBuffer): TerrainHeightfield {
     const u16 = new Uint16Array(buf);
     const detectedSize = Math.round(Math.sqrt(u16.length));
     if (detectedSize * detectedSize !== u16.length || detectedSize < 64) {

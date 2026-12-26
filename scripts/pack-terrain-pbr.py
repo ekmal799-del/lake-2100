@@ -8,7 +8,7 @@ KTX2 2D texture arrays (UASTC + Zstd, full mipmaps) for WebGPU hardware ASTC tra
   Layer 3: mud          (mud_forest)
   Layer 4: rock         (rock_face_03, calibrated to cool alpine granite)
 
-Outputs in public/assets/terrain/:
+Outputs in src/assets/terrain/:
   - ground-albedo-array.ktx2  (1024x1024 x 5, R8G8B8A8_SRGB, UASTC + Zstd)
   - ground-normal-array.ktx2  (1024x1024 x 5, R8G8B8A8_UNORM, UASTC + Zstd, normalized)
   - ground-orm-array.ktx2     (512x512  x 5, R8G8B8A8_UNORM, R=AO, G=Roughness, B=Height)
@@ -27,7 +27,7 @@ SRC_ROOT = Path(
     )
 )
 WORK_DIR = SRC_ROOT / "_packed_png"
-OUT_DIR = Path("public/assets/terrain")
+OUT_DIR = Path("src/assets/terrain")
 
 # (layer_name, polyhaven_id, (r_mul, g_mul, b_mul), desat_amount, rough_bias)
 # Subtle calibration unifies all 5 CC0 sources into one cool alpine summer palette

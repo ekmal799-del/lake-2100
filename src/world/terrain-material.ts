@@ -21,10 +21,16 @@ import {
   vec3,
 } from 'three/tsl';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import groundAlbedoUrl from '../assets/terrain/ground-albedo-array.ktx2?url';
+import groundNormalUrl from '../assets/terrain/ground-normal-array.ktx2?url';
+import groundOrmUrl from '../assets/terrain/ground-orm-array.ktx2?url';
+import terrainMacroNormalUrl from '../assets/terrain/terrain-macro-normal.ktx2?url';
+import terrainSplatUrl from '../assets/terrain/terrain-splat.ktx2?url';
 import {
   buildHeightfieldShadowNode,
   type HeightfieldShadowConfig,
 } from '../render/heightfield-shadow.ts';
+import { uTemporalLodBias } from '../render/texture-lod.ts';
 import { evalUnderwaterCaustics } from '../water/water-waves.ts';
 import { TERRAIN_HALF_SPAN, TERRAIN_WORLD_SPAN } from './terrain-height.ts';
 
@@ -34,8 +40,15 @@ export interface TerrainGroundTextureArrays {
   readonly orm: THREE.Texture;
 }
 
+/** Eroded relief of the hero valley, reused by the far ridges for real gully & crag detail. */
+export interface TerrainReliefTextures {
+  readonly macroNormal: THREE.Texture;
+  readonly splat: THREE.Texture;
+}
+
 export interface TerrainMaterialBundle {
   readonly material: THREE.MeshStandardNodeMaterial;
+  readonly relief: TerrainReliefTextures;
   readonly textures: readonly THREE.Texture[];
   readonly groundArrays: TerrainGroundTextureArrays;
   setInReflectionPass(active: boolean): void;
@@ -71,13 +84,12 @@ export async function createTerrainMaterial(
   loader.setTranscoderPath(`${baseUrl}libs/basis/`);
   loader.detectSupport(renderer);
 
-  const assetBase = `${baseUrl}assets/terrain/`;
   const [albedoArr, normalArr, ormArr, splatTex, macroNormalTex] = await Promise.all([
-    loader.loadAsync(`${assetBase}ground-albedo-array.ktx2`),
-    loader.loadAsync(`${assetBase}ground-normal-array.ktx2`),
-    loader.loadAsync(`${assetBase}ground-orm-array.ktx2`),
-    loader.loadAsync(`${assetBase}terrain-splat.ktx2`),
-    loader.loadAsync(`${assetBase}terrain-macro-normal.ktx2`),
+    loader.loadAsync(groundAlbedoUrl),
+    loader.loadAsync(groundNormalUrl),
+    loader.loadAsync(groundOrmUrl),
+    loader.loadAsync(terrainSplatUrl),
+    loader.loadAsync(terrainMacroNormalUrl),
   ]);
   loader.dispose();
 
@@ -107,6 +119,10 @@ export async function createTerrainMaterial(
 
   type Vec2Node = typeof positionWorld.xz;
 
+  const uInReflectionPass = uniform(0.0);
+  // The reflection is not temporally upscaled, so it keeps unbiased mips
+  const lodBias = uTemporalLodBias.mul(float(1.0).sub(uInReflectionPass));
+
   // Smooth world-space multi-frequency organic variation (breaks up distant repetition)
   const macroNoise2 = (p: Vec2Node) => {
     const a = sin(p.x.mul(0.031).add(cos(p.y.mul(0.027)))).mul(0.5);
@@ -128,19 +144,21 @@ export async function createTerrainMaterial(
     .add(TERRAIN_HALF_SPAN)
     .div(TERRAIN_WORLD_SPAN)
     .clamp(0.001, 0.999);
-  const splat = texture(splatTex, worldUv);
-  const macroN = normalize(texture(macroNormalTex, worldUv).rgb.mul(2.0).sub(1.0));
+  const splat = texture(splatTex, worldUv).bias(lodBias);
+  const macroN = normalize(texture(macroNormalTex, worldUv).bias(lodBias).rgb.mul(2.0).sub(1.0));
   const camDist = length(positionWorld.sub(cameraPosition));
-  const distBlend = smoothstep(float(14.0), float(95.0), camDist);
+  // The fine tile still resolves far beyond 100 m; keep a share of it so distant slopes stay textured
+  const distBlend = smoothstep(float(14.0), float(210.0), camDist).mul(0.82);
 
   const sampleDualAlbedo = (layer: number, baseScale: number) => {
     const p = positionWorld.xz;
     const dLayer = int(layer);
-    const cNear = texture(albedoArr, p.mul(baseScale)).depth(dLayer).rgb;
+    const cNear = texture(albedoArr, p.mul(baseScale)).bias(lodBias).depth(dLayer).rgb;
     const cFar = texture(
       albedoArr,
       rotUv(p, baseScale * 0.29, 0.37 * (layer + 1), 0.71 * (layer + 1)),
     )
+      .bias(lodBias)
       .depth(dLayer)
       .rgb;
     return mix(cNear, cFar, distBlend);
@@ -162,11 +180,12 @@ export async function createTerrainMaterial(
   const sampleDualNormalXY = (layer: number, baseScale: number) => {
     const p = positionWorld.xz;
     const dLayer = int(layer);
-    const nNear = texture(normalArr, p.mul(baseScale)).depth(dLayer).xy.mul(2.0).sub(1.0);
+    const nNear = texture(normalArr, p.mul(baseScale)).bias(lodBias).depth(dLayer).xy.mul(2.0).sub(1.0);
     const nFar = texture(
       normalArr,
       rotUv(p, baseScale * 0.29, 0.37 * (layer + 1), 0.71 * (layer + 1)),
     )
+      .bias(lodBias)
       .depth(dLayer)
       .xy.mul(2.0)
       .sub(1.0);
@@ -195,7 +214,14 @@ export async function createTerrainMaterial(
   const pathMask = splat.b;
   const y = positionWorld.y;
   const slope = clamp(float(1.0).sub(macroN.y), 0.0, 1.0);
-  const patchNoise = macroNoise2(positionWorld.xz);
+  // Broad organic patches (heath, meadow, bare turf) from the scanned height channel at 47 m and
+  // 165 m periods; the analytic waves alone read as a regular pattern on open hillsides
+  const patchTex = texture(ormArr, rotUv(positionWorld.xz, 1 / 47, 0.13, 0.57))
+    .depth(int(1))
+    .b.add(texture(ormArr, rotUv(positionWorld.zx, 1 / 165, 0.71, 0.29)).depth(int(0)).b)
+    .mul(0.5);
+  const organicPatch = smoothstep(0.3, 0.7, patchTex);
+  const patchNoise = mix(macroNoise2(positionWorld.xz), organicPatch, 0.55);
   const patchFine = macroNoise2(positionWorld.xz.mul(2.3).add(vec2(130.0, -70.0)));
   const strataBand = sin(
     y.mul(0.24).add(sin(positionWorld.x.mul(0.025).sub(positionWorld.z.mul(0.019))).mul(2.1)),
@@ -208,7 +234,7 @@ export async function createTerrainMaterial(
   const cliffOnset = smoothstep(0.19, 0.44, slope.add(patchNoise.sub(0.5).mul(0.08)));
   const rockScore = cliffOnset
     .mul(1.22)
-    .add(smoothstep(48.0, 92.0, y).mul(0.38))
+    .add(smoothstep(30.0, 60.0, y).mul(0.22))
     .add(o4.b.mul(0.24));
 
   // 3: Wet mud in damp shore hollows and deeper silt below -2.6 m (shallow shelf stays washed alpine gravel!)
@@ -272,28 +298,43 @@ export async function createTerrainMaterial(
   const w4 = rw4.div(wSum);
 
   // Calibrated physically realistic linear albedos (deep boreal earth, mossy turf, clean washed alpine pebbles, dark gneiss)
-  const c0 = sampleDualAlbedo(0, 0.28).mul(vec3(0.68, 0.72, 0.62));
-  const c1 = sampleDualAlbedo(1, 0.24).mul(vec3(0.62, 0.7, 0.56));
+  const c0 = sampleDualAlbedo(0, 0.28).mul(vec3(1.0, 1.04, 0.84));
+  const c1 = sampleDualAlbedo(1, 0.24).mul(vec3(0.98, 1.08, 0.78));
   const c2 = sampleDualAlbedo(2, 0.34).mul(vec3(0.76, 0.75, 0.7));
   const c3 = sampleDualAlbedo(3, 0.3).mul(vec3(0.56, 0.56, 0.52));
   const rockTri = texture(albedoArr, positionWorld.zy.mul(rockScale))
+    .bias(lodBias)
     .depth(rockLayer)
     .rgb.mul(triNorm.x)
-    .add(texture(albedoArr, positionWorld.xz.mul(rockScale)).depth(rockLayer).rgb.mul(triNorm.y))
-    .add(texture(albedoArr, positionWorld.xy.mul(rockScale)).depth(rockLayer).rgb.mul(triNorm.z));
+    .add(
+      texture(albedoArr, positionWorld.xz.mul(rockScale))
+        .bias(lodBias)
+        .depth(rockLayer)
+        .rgb.mul(triNorm.y),
+    )
+    .add(
+      texture(albedoArr, positionWorld.xy.mul(rockScale))
+        .bias(lodBias)
+        .depth(rockLayer)
+        .rgb.mul(triNorm.z),
+    );
   const rockFar = texture(albedoArr, rotUv(positionWorld.xz, 0.038, 0.41, 0.19)).depth(rockLayer).rgb;
-  const rockStrataTint = mix(vec3(0.4, 0.43, 0.46), vec3(0.62, 0.64, 0.66), strataBand);
-  const c4 = mix(rockTri, rockFar, float(0.32)).mul(rockStrataTint);
+  const rockStrataTint = mix(vec3(0.62, 0.62, 0.62), vec3(1.0, 0.98, 0.93), strataBand);
+  // The planar far tile only helps on flat rock; on cliff faces it would smear downhill
+  const c4 = mix(rockTri, rockFar, triNorm.y.mul(0.32)).mul(rockStrataTint);
 
   const baseAlbedo = c0.mul(w0).add(c1.mul(w1)).add(c2.mul(w2)).add(c3.mul(w3)).add(c4.mul(w4));
   const macroTint = mix(vec3(0.82, 0.88, 0.84), vec3(1.08, 1.05, 0.97), patchNoise);
+  // Sun-cured ochre turf and rust-brown heath against fresh green, on vegetated ground only
+  const heathTint = mix(vec3(0.84, 1.04, 0.74), vec3(1.3, 1.02, 0.7), organicPatch);
+  const vegetationTint = mix(vec3(1.0), heathTint, w0.add(w1).mul(smoothstep(2.0, 9.0, y)).mul(0.75));
   const microAo = o0.r.mul(w0).add(o1.r.mul(w1)).add(o2.r.mul(w2)).add(o3.r.mul(w3)).add(o4.r.mul(w4));
-  const cavityAo = mix(float(0.24), float(1.0), splat.a);
-  const totalAo = mix(float(0.52), float(1.0), microAo).mul(cavityAo);
+  // Occlusion only dims ambient light in reality; low floors here would sink sunlit slopes into the haze
+  const cavityAo = mix(float(0.4), float(1.0), splat.a);
+  const totalAo = mix(float(0.6), float(1.0), microAo).mul(cavityAo);
 
   // During PlanarReflectionPass (shadowMap.enabled = false), apply fast 5-step heightfield
   // mountain shadows to reflected slopes so the lake reflects sunlit vs shaded valleys accurately.
-  const uInReflectionPass = uniform(0.0);
   const reflShadowFactor = heightShadowConfig
     ? mix(
         float(1.0),
@@ -323,6 +364,7 @@ export async function createTerrainMaterial(
 
   const litAlbedo = baseAlbedo
     .mul(macroTint)
+    .mul(vegetationTint)
     .mul(totalAo)
     .mul(wetDarken)
     .mul(submergeAlbedoFactor)
@@ -373,10 +415,18 @@ export async function createTerrainMaterial(
     .add(sampleDualNormalXY(1, 0.24).mul(w1))
     .add(sampleDualNormalXY(2, 0.34).mul(w2))
     .add(sampleDualNormalXY(3, 0.3).mul(w3))
-    .add(sampleDualNormalXY(4, 0.13).mul(w4))
-    .mul(detailFade.mul(0.95).mul(rockDetailBoost));
+    .mul(detailFade.mul(0.95));
+  // Rock relief is projected per axis like its albedo, so vertical faces keep crisp joints
+  const rockNormalXY = (uvIn: Vec2Node) =>
+    texture(normalArr, uvIn.mul(rockScale)).bias(lodBias).depth(rockLayer).xy.mul(2.0).sub(1.0);
+  const nZY = rockNormalXY(positionWorld.zy).mul(triNorm.x);
+  const nXZ = rockNormalXY(positionWorld.xz).mul(triNorm.y);
+  const nXY = rockNormalXY(positionWorld.xy).mul(triNorm.z);
+  const rockRelief = vec3(nXZ.x.add(nXY.x), nZY.y.add(nXY.y), nZY.x.add(nXZ.y)).mul(
+    w4.mul(rockDetailBoost).mul(detailFade.mul(0.75).add(0.25)),
+  );
   const perturbedWorldN = normalize(
-    vec3(macroN.x.add(detailXY.x), macroN.y, macroN.z.add(detailXY.y)),
+    macroN.add(vec3(detailXY.x, 0.0, detailXY.y)).add(rockRelief),
   );
   material.normalNode = normalize(transformNormalToView(perturbedWorldN));
 
@@ -385,6 +435,7 @@ export async function createTerrainMaterial(
   return {
     material,
     textures,
+    relief: { macroNormal: macroNormalTex, splat: splatTex },
     groundArrays: { albedo: albedoArr, normal: normalArr, orm: ormArr },
     setInReflectionPass(active: boolean) {
       uInReflectionPass.value = active ? 1.0 : 0.0;

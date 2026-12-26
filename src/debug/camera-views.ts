@@ -52,7 +52,7 @@ export const FIXED_CAMERA_VIEWS: readonly FixedCameraView[] = [
   {
     id: 4,
     name: 'South Arrival Slope looking North-West across lake',
-    position: [-20, 6.8, 96],
+    position: [-20, 4.9, 96],
     lookAt: [-18, 6.0, -40],
     fov: 54,
   },
@@ -66,21 +66,21 @@ export const FIXED_CAMERA_VIEWS: readonly FixedCameraView[] = [
   {
     id: 6,
     name: 'Eastern Slope Dwelling Terraces Vantage looking West across lake',
-    position: [155, 10.1, 12],
+    position: [155, 7.1, 12],
     lookAt: [-30, 5.0, 20],
     fov: 54,
   },
   {
     id: 7,
     name: 'North-East Stream Cove looking South-West across lake',
-    position: [88, 6.6, -68],
+    position: [88, 4.4, -68],
     lookAt: [-18, 4.5, 42],
     fov: 55,
   },
   {
     id: 8,
     name: 'South-East Shore Approach looking West-North-West across lake',
-    position: [98, 6.7, 72],
+    position: [98, 4.2, 72],
     lookAt: [-28, 5.0, 22],
     fov: 54,
   },

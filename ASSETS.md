@@ -43,16 +43,16 @@ All external textures below are verified **CC0 1.0 (Public Domain)** from Poly H
 | Layer 3 — Damp Shore Mud | `mud_forest` | `https://polyhaven.com/a/mud_forest` | CC0 1.0 | `diff`, `nor_gl`, `arm`, `disp` |
 | Layer 4 — Alpine Granite Rock | `rock_face_03` | `https://polyhaven.com/a/rock_face_03` | CC0 1.0 | `diff` (calibrated to cool grey granite), `nor_gl`, `arm`, `disp` |
 
-### 4.2 Shipped Runtime Assets (`public/`)
+### 4.2 Shipped Runtime Assets (`src/assets/`, content-hashed by Vite, and `public/`)
 
 | Asset Path | Category | Type (CC0 / Procedural / Library) | Source & Script / Provenance | License | Format & Compression | Size (KB) | Phase Added |
 |---|---|---|---|---|---|---:|---|
-| `public/assets/terrain/ground-albedo-array.ktx2` | Terrain PBR | CC0 (5-layer array) | Poly Haven (Section 4.1) via `scripts/pack-terrain-pbr.py` | CC0 1.0 | `1024² × 5` `R8G8B8A8_SRGB`, UASTC Q2 + Zstd 18 + mips | `5,981.4` | Phase 2 |
-| `public/assets/terrain/ground-normal-array.ktx2` | Terrain PBR | CC0 (5-layer array) | Poly Haven (Section 4.1) via `scripts/pack-terrain-pbr.py` | CC0 1.0 | `1024² × 5` `R8G8B8A8_UNORM` normalized, UASTC Q2 + Zstd 18 + mips | `6,307.3` | Phase 2 |
-| `public/assets/terrain/ground-orm-array.ktx2` | Terrain PBR | CC0 (5-layer array) | Poly Haven (Section 4.1) via `scripts/pack-terrain-pbr.py` | CC0 1.0 | `512² × 5` `R8G8B8A8_UNORM` (`R=AO, G=Rough, B=Height`), UASTC Q2 + Zstd 18 + mips | `1,580.9` | Phase 2 |
-| `public/assets/terrain/heightfield.bin` | Terrain Geometry | Original Procedural | `scripts/generate-terrain.mjs` (`480k` droplet hydraulic + steeper granite thermal erosion, Musgrave crags, `840×840 m`) | Project Original | `1024×1024` `Uint16` raw heightfield | `2,048.0` | Phase 2 (Polished) |
-| `public/assets/terrain/terrain-splat.ktx2` | Terrain Splat | Original Procedural | `scripts/generate-terrain.mjs` (`R=Forest, G=Moss, B=Gravel, A=Mud`) | Project Original | `1024²` `R8G8B8A8_UNORM`, UASTC + Zstd + mips | `1,191.2` | Phase 2 (Polished) |
-| `public/assets/terrain/terrain-macro-normal.ktx2` | Terrain Macro | Original Procedural | `scripts/generate-terrain.mjs` (`RG=Macro Normal, B=Horizon Cavity AO`) | Project Original | `1024²` `R8G8B8A8_UNORM`, UASTC + Zstd + mips | `1,264.5` | Phase 2 (Polished) |
+| `src/assets/terrain/ground-albedo-array.ktx2` | Terrain PBR | CC0 (5-layer array) | Poly Haven (Section 4.1) via `scripts/pack-terrain-pbr.py` | CC0 1.0 | `1024² × 5` `R8G8B8A8_SRGB`, UASTC Q2 + Zstd 18 + mips | `5,981.4` | Phase 2 |
+| `src/assets/terrain/ground-normal-array.ktx2` | Terrain PBR | CC0 (5-layer array) | Poly Haven (Section 4.1) via `scripts/pack-terrain-pbr.py` | CC0 1.0 | `1024² × 5` `R8G8B8A8_UNORM` normalized, UASTC Q2 + Zstd 18 + mips | `6,307.3` | Phase 2 |
+| `src/assets/terrain/ground-orm-array.ktx2` | Terrain PBR | CC0 (5-layer array) | Poly Haven (Section 4.1) via `scripts/pack-terrain-pbr.py` | CC0 1.0 | `512² × 5` `R8G8B8A8_UNORM` (`R=AO, G=Rough, B=Height`), UASTC Q2 + Zstd 18 + mips | `1,580.9` | Phase 2 |
+| `src/assets/terrain/heightfield.bin` | Terrain Geometry | Original Procedural | `scripts/generate-terrain.mjs` (`480k` droplet hydraulic + granite thermal erosion, cliff bands, ~60 m hills, `840×840 m`) | Project Original | `1024×1024` `Uint16` raw heightfield, range `-12..72 m` | `2,048.0` | Phase 2 (Polished) |
+| `src/assets/terrain/terrain-splat.ktx2` | Terrain Splat | Original Procedural | `scripts/generate-terrain.mjs` (`R=Moisture/flow, G=Sediment, B=Path, A=Cavity AO`) | Project Original | `1024²` `R8G8B8A8_UNORM`, UASTC + Zstd + mips | `1,190.8` | Phase 2 (Polished) |
+| `src/assets/terrain/terrain-macro-normal.ktx2` | Terrain Macro | Original Procedural | `scripts/generate-terrain.mjs` (`RGB=world-space eroded normal`) | Project Original | `1024²` `R8G8B8A8_UNORM`, UASTC + Zstd + mips | `1,231.0` | Phase 2 (Polished) |
 | `public/libs/basis/basis_transcoder.js` | Runtime Decoder | Bundled Library | Copied from `three@0.188.0/examples/jsm/libs/basis/` (100% offline PWA) | Apache-2.0 (Binomial LLC) | JavaScript glue | `56.2` | Phase 2 |
 | `public/libs/basis/basis_transcoder.wasm` | Runtime Decoder | Bundled Library | Copied from `three@0.188.0/examples/jsm/libs/basis/` (100% offline PWA) | Apache-2.0 (Binomial LLC) | WebAssembly KTX2→ASTC/BC7 transcoder | `515.0` | Phase 2 |
 

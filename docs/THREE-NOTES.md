@@ -251,3 +251,14 @@ Verified in `node_modules/three-mesh-bvh/src/index.d.ts`:
    - On Performance ↔ Quality mode switches (`256² ↔ 512²`), dispose both `StorageTexture`s and compute nodes, recreate the pair, and call `lakeWater.syncRippleTexture(rippleSim.getOutputTexture())` (verified zero leaks across 20× switches).
 4. **Smooth Welded Procedural Boulders (`src/world/shore-rocks.ts`):**
    - `THREE.IcosahedronGeometry` generates non-indexed triangles (unshared vertices), so `computeVertexNormals()` produces flat low-poly facets even after displacement. Welding via `mergeVertices(raw, 1e-4)` (`three/addons/utils/BufferGeometryUtils.js`) before displacement and `computeVertexNormals()` restores smooth shared normals while triplanar sampling `groundArrays.normal` (`layer = 4`) adds crisp granite micro-relief with `0 KB` extra download.
+
+---
+
+## 13. Phase 3 Polish Findings (60 m Hills, Far Ridges, Dynamic Resolution)
+
+1. **Never feed the present interval to DRS or frame pacing as if it were GPU time (`src/render/frame-load.ts`):**
+   - Under an integer vsync divisor every on-time frame lasts exactly one frame budget (`13.9 ms` at 72 fps), which is above the `13.0 ms` GPU budget. Without `timestamp-query`, the old fallback therefore read an idle GPU as overloaded: resolution fell to its minimum and fps from 72 to 48 (Performance) or 36 to 24 (Quality) and never recovered (reproduced by simulation).
+   - `FrameLoadEstimator` accepts only missed vsync slots as overload and uses `queue.onSubmittedWorkDone()` as (slightly pessimistic) evidence of headroom.
+2. **`TAAUNode` needs about 110 rendered frames to settle after a history reset:** with `currentFrameWeight = 0.025`, silhouettes keep the stair-steps of the bilinear seed until then (~1.5 s at 72 fps). Judge edges only on settled frames. `PassNode` and `TAAUNode` render once per `nodeFrame.frameId`, so calling `renderFrame()` in a loop outside `requestAnimationFrame` re-presents the same frame unless `renderer._nodes.nodeFrame.update()` is called.
+3. **Mip bias for temporal upscaling (`src/render/texture-lod.ts`):** `TextureNode.bias()` (`TextureNode.js:863`) survives `.depth(layer)` and compiles to `textureSampleBias`. Ground textures use `log2(internal / output)`, and zero in the planar reflection, which is not upscaled.
+4. **Unhashed URLs + `CacheFirst` pin old assets for 30 days:** terrain files now live in `src/assets/terrain` and are imported with `?url`, so each bake gets a new filename. This matters for correctness, not only freshness: `heightfield.bin` stores heights relative to `TERRAIN_MIN_H/MAX_H`, so new code decoding an old cached file would build a wrong valley.

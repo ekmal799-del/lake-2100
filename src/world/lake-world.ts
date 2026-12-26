@@ -136,7 +136,7 @@ export async function createLakeWorld(
   const disposables = new DisposableRegistry();
   const scene = new THREE.Scene();
 
-  const heightfield = await TerrainHeightfield.load(`${baseUrl}assets/terrain/heightfield.bin`);
+  const heightfield = await TerrainHeightfield.load();
   const gpuHeightTex = disposables.track(heightfield.createGpuHeightTexture(512));
   const uShadowKeyDir = uniform(new THREE.Vector3(0.6, 0.35, -0.7));
   const uHeightShadowStrength = uniform(1.0);
@@ -215,7 +215,9 @@ export async function createLakeWorld(
   reflectionClipGroup.add(terrainGroup);
 
   // Seamless 400 m -> 4 km alpine ridge amphitheater + 3 slender northern towers (~1.6 km)
-  const farRidges = disposables.track(createFarRidgesAndTowers(heightfield, true));
+  const farRidges = disposables.track(
+    createFarRidgesAndTowers(heightfield, terrainMatBundle.groundArrays, terrainMatBundle.relief),
+  );
   reflectionClipGroup.add(farRidges.group);
 
   // Shared world wind field (drives water patches, ripples, and Phase 4+ trees/reeds)

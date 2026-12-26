@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /**
- * Deterministic Lake 2100 Terrain Baker (Phase 2):
- * Generates a 512x512 heightfield over [-420, +420] m (840 m x 840 m, 1.64 m/texel)
+ * Deterministic Lake 2100 Terrain Baker:
+ * Generates a 1024x1024 heightfield over [-420, +420] m (840 m x 840 m, 0.82 m/texel)
  * following every Section 3 world layout requirement:
  * - Irregular alpine lake (~240 m E-W x 150 m N-S, max depth -9 m) with coves,
  *   west-northwest rocky promontory, north-west shallow reed shelf, NE stream cove.
@@ -12,12 +13,14 @@ import path from 'node:path';
  * - West shore boardwalk start landing (-118, 30, Y ~ 1.45 m) looking ESE at the south building.
  * - Gently terraced ~670 m lakeside loop path bed.
  * - Incised NE rocky mountain stream gully feeding the north-east cove.
- * - Surrounding alpine valley hills rising to ~60 m within 400 m, sculpted by
- *   220,000 particle-based hydraulic erosion droplets + thermal talus relaxation.
- * - Outputs:
- *     public/assets/terrain/heightfield.bin (512x512 Uint16, range [-12 m, +84 m])
- *     public/assets/terrain/terrain-splat.ktx2 (R=moisture/flow, G=sediment, B=path, A=cavityAO)
- *     public/assets/terrain/terrain-macro-normal.ktx2 (world-space eroded macro normals)
+ * - Surrounding alpine valley hills rising to ~60 m within 400 m (broad valley floor, local
+ *   granite cliff bands, north saddle towards the far towers), sculpted by 480,000
+ *   particle-based hydraulic erosion droplets + thermal talus relaxation.
+ * - Outputs (src/assets/terrain, content-hashed by Vite so devices never keep a stale bake):
+ *     heightfield.bin (1024x1024 Uint16, range [MIN_H, MAX_H] = TERRAIN_MIN_H/MAX_H in terrain-height.ts)
+ *     terrain-splat.ktx2 (R=moisture/flow, G=sediment, B=path, A=cavityAO)
+ *     terrain-macro-normal.ktx2 (world-space eroded macro normals)
+ * - Tools: KTX_BIN (default: `ktx` from KTX-Software 4.4.2 on PATH), python3 with Pillow.
  */
 
 const SIZE = 1024;
@@ -25,13 +28,12 @@ const WORLD_SPAN = 840; // [-420, +420] m
 const HALF_SPAN = WORLD_SPAN * 0.5;
 const CELL_SIZE = WORLD_SPAN / (SIZE - 1);
 const MIN_H = -12.0;
-const MAX_H = 120.0;
+const MAX_H = 72.0;
 
-const KTX_BIN = process.env.KTX_BIN || '/home/antigravity/.local/ktx/bin/ktx';
-const OUT_DIR = path.resolve('public/assets/terrain');
+const KTX_BIN = process.env.KTX_BIN || 'ktx';
+const OUT_DIR = path.resolve(process.env.TERRAIN_OUT_DIR || 'src/assets/terrain');
 const SCRATCH_DIR = path.resolve(
-  process.env.TERRAIN_SCRATCH_DIR ||
-    '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/3ef1a5be-612b-4172-824e-4b7a76e090d9/scratch/terrain-bake',
+  process.env.TERRAIN_SCRATCH_DIR || path.join(os.tmpdir(), 'lake-2100-terrain-bake'),
 );
 
 function clamp(v, lo, hi) {
@@ -106,6 +108,13 @@ function ridgedFbm(x, z, octaves = 5, sharpness = 2.35) {
   return sum / norm;
 }
 
+/** Rolls summits off smoothly so peaks settle just above 60 m instead of being cut flat. */
+function softSummit(h) {
+  const knee = 46;
+  const room = 19;
+  return h <= knee ? h : knee + room * (1 - Math.exp(-(h - knee) / room));
+}
+
 /**
  * Signed distance proxy to the irregular alpine lake outline:
  * < 0 inside lake, 0 at shoreline, > 0 on land (approximate metres).
@@ -173,6 +182,7 @@ function buildBaseTerrain() {
   const pathMask = new Float32Array(SIZE * SIZE);
   const protectMask = new Float32Array(SIZE * SIZE);
   const streamMask = new Float32Array(SIZE * SIZE);
+  const cliffMask = new Float32Array(SIZE * SIZE);
 
   for (let gz = 0; gz < SIZE; gz += 1) {
     const wz = -HALF_SPAN + gz * CELL_SIZE;
@@ -200,43 +210,66 @@ function buildBaseTerrain() {
         const warpX = wx + fbm(wx * 0.0028 + 1.4, wz * 0.0028 - 3.2, 3) * 75.0;
         const warpZ = wz + fbm(wx * 0.0028 - 5.1, wz * 0.0028 + 2.7, 3) * 75.0;
 
-        // Broad valley rise (~55-68 m at 350-400 m) modulated by natural asymmetric spurs & passes
+        // Broad valley floor, then a rise to ~60 m at 300-400 m modulated by asymmetric spurs & passes
         const riseNear = smoothstep(0, 26, shoreDist) * 2.2;
-        const slopeBase = Math.pow(clamp((shoreDist - 8) / 295, 0, 1.5), 1.38) * 44.0;
+        const slopeBase = Math.pow(clamp((shoreDist - 8) / 295, 0, 1.4), 1.35) * 15.0;
 
         // Asymmetric alpine massifs:
-        // - Dramatic south-southeast massif behind main building
-        // - Steep north-west & north-east flanking ridges framing a north saddle toward far towers
+        // - South-southeast massif behind main building
+        // - North-west & north-east flanking ridges framing a north saddle toward far towers
         // - Broad forested eastern hillside for the 6 dwellings
         const sMassif =
-          Math.exp(-Math.pow((warpX - 15) / 230, 2) - Math.pow((warpZ - 265) / 155, 2)) * 42.0;
+          Math.exp(-Math.pow((warpX - 15) / 230, 2) - Math.pow((warpZ - 285) / 140, 2)) * 19.0;
         const nwMassif =
-          Math.exp(-Math.pow((warpX + 215) / 185, 2) - Math.pow((warpZ + 225) / 165, 2)) * 46.0;
+          Math.exp(-Math.pow((warpX + 235) / 170, 2) - Math.pow((warpZ + 240) / 150, 2)) * 21.0;
         const neMassif =
-          Math.exp(-Math.pow((warpX - 245) / 170, 2) - Math.pow((warpZ + 175) / 165, 2)) * 38.0;
+          Math.exp(-Math.pow((warpX - 260) / 155, 2) - Math.pow((warpZ + 200) / 150, 2)) * 18.0;
         const swShoulder =
-          Math.exp(-Math.pow((warpX + 245) / 175, 2) - Math.pow((warpZ - 165) / 155, 2)) * 34.0;
+          Math.exp(-Math.pow((warpX + 265) / 160, 2) - Math.pow((warpZ - 175) / 145, 2)) * 13.0;
         const eastHill =
-          Math.exp(-Math.pow((warpX - 255) / 165, 2) - Math.pow((warpZ - 25) / 185, 2)) * 36.0;
+          Math.exp(-Math.pow((warpX - 285) / 150, 2) - Math.pow((warpZ - 25) / 185, 2)) * 13.0;
 
         // Chiseled alpine ridge spines, sharp granite rock spurs & micro cliff relief
-        const spine = ridgedFbm(warpX * 0.0038 + 2.3, warpZ * 0.0038 - 1.7, 5, 2.35) * 32.0;
-        const cragRibs = ridgedFbm(warpX * 0.0115 - 4.1, warpZ * 0.0115 + 3.2, 5, 2.6) * 11.5;
+        const spine = ridgedFbm(warpX * 0.0044 + 2.3, warpZ * 0.0044 - 1.7, 5, 2.1) * 47.0;
+        const cragRibs = ridgedFbm(warpX * 0.0115 - 4.1, warpZ * 0.0115 + 3.2, 5, 2.6) * 9.0;
         const fineCrags = ridgedFbm(wx * 0.028 + 1.9, wz * 0.028 - 2.6, 4, 2.4) * 3.1;
         const midDetail = fbm(wx * 0.014, wz * 0.014, 4) * 3.8;
         const microDetail = fbm(wx * 0.048, wz * 0.048, 3) * 0.85;
 
-        const hillBlend = smoothstep(12, 92, shoreDist);
-        const upperCragBlend = smoothstep(26, 110, shoreDist);
+        // Low pass on the north axis so the 1.6 km ridge and its three towers read from the south shore
+        const northSaddle =
+          1 - 0.5 * Math.exp(-Math.pow((wx + 12) / 78, 2)) * smoothstep(-95, -230, wz);
+
+        const hillBlend = smoothstep(14, 165, shoreDist);
+        const upperCragBlend = smoothstep(30, 125, shoreDist);
         const massifSum = (sMassif + nwMassif + neMassif + swShoulder + eastHill + spine) * hillBlend;
+
+        // Eastern apron: the hillside starts right behind the path so dwellings can sit into a real slope
+        const eastApron =
+          smoothstep(15, 62, shoreDist) *
+          smoothstep(70, 125, wx) *
+          Math.exp(-Math.pow((wz - 6) / 70, 2)) *
+          10.0;
 
         h =
           riseNear +
-          slopeBase +
-          massifSum +
-          (cragRibs + fineCrags) * upperCragBlend +
+          eastApron +
+          (slopeBase + massifSum + cragRibs * upperCragBlend) * northSaddle +
+          fineCrags * upperCragBlend +
           midDetail * hillBlend +
           microDetail * smoothstep(2, 16, shoreDist);
+
+        // Granite cliff bands in ~120 m patches: steep risers between vegetated ledges. They keep real
+        // rock faces in the landscape at 60 m, where a uniformly lowered massif would turn into soft downs.
+        const cliffPatch =
+          smoothstep(0.46, 0.68, vnoise(warpX * 0.0088 + 11.3, warpZ * 0.0088 - 7.9)) * upperCragBlend;
+        if (cliffPatch > 0.01) {
+          const bandH = 10.5;
+          const level = h / bandH + fbm(wx * 0.011 + 4.4, wz * 0.011 - 6.1, 3) * 0.85;
+          const frac = level - Math.floor(level);
+          h += (smoothstep(0.3, 0.66, frac) - frac) * bandH * 0.85 * cliffPatch;
+          cliffMask[idx] = cliffPatch;
+        }
 
         // Subtle glacial bedrock strata terracing on steeper high rock slopes (>18 m)
         const strataMask = smoothstep(18, 44, h) * upperCragBlend;
@@ -244,6 +277,7 @@ function buildBaseTerrain() {
           const strataPhase = h * 0.34 + fbm(wx * 0.018, wz * 0.018, 2) * 1.4;
           h += Math.sin(strataPhase) * 0.72 * strataMask;
         }
+        h = softSummit(h);
 
         // Rocky promontory bluff at (-88, -14): granite shoulder plunging cleanly into lake
         const dProm = Math.hypot((wx + 94) / 22, (wz + 14) / 15);
@@ -316,11 +350,16 @@ function buildBaseTerrain() {
         }
       }
 
+      // Runoff leaving the map has nowhere to deposit and would dig pits into the border that the
+      // far-ridge skirt stitches onto, so erosion fades out over the last 34 m.
+      const edgeDist = HALF_SPAN - Math.max(Math.abs(wx), Math.abs(wz));
+      protectMask[idx] = Math.max(protectMask[idx], smoothstep(40, 6, edgeDist));
+
       heights[idx] = clamp(h, MIN_H + 0.2, MAX_H - 0.5);
     }
   }
 
-  return { heights, pathMask, protectMask, streamMask };
+  return { heights, pathMask, protectMask, streamMask, cliffMask };
 }
 
 function createPrng(seed) {
@@ -334,10 +373,10 @@ function createPrng(seed) {
 }
 
 /**
- * Real particle-based hydraulic erosion (220,000 droplets) + thermal talus relaxation.
+ * Real particle-based hydraulic erosion (480,000 droplets) + thermal talus relaxation.
  * Carves realistic dendritic gullies and deposits alluvial gravel fans at slope bases.
  */
-function runHydraulicAndThermalErosion(heights, protectMask) {
+function runHydraulicAndThermalErosion(heights, protectMask, cliffMask) {
   const flowAccum = new Float32Array(SIZE * SIZE);
   const sedimentDeposit = new Float32Array(SIZE * SIZE);
   const rand = createPrng(210002);
@@ -466,7 +505,8 @@ function runHydraulicAndThermalErosion(heights, protectMask) {
   }
 
   // Thermal talus relaxation (4 passes, steeper granite repose) keeps cliffs angular & craggy
-  const talusThreshold = CELL_SIZE * 1.08; // ~47.2 deg alpine granite cliff repose
+  const talusRepose = CELL_SIZE * 1.08; // ~47.2 deg loose alpine scree repose
+  const talusCliffExtra = CELL_SIZE * 1.1; // up to ~65 deg where solid granite cliff bands stand
   const nextH = new Float32Array(heights);
   for (let iter = 0; iter < 4; iter += 1) {
     nextH.set(heights);
@@ -475,6 +515,7 @@ function runHydraulicAndThermalErosion(heights, protectMask) {
         const idx = z * SIZE + x;
         if (heights[idx] <= 0.1 || protectMask[idx] > 0.85) continue;
         const hC = heights[idx];
+        const talusThreshold = talusRepose + talusCliffExtra * cliffMask[idx];
         const neighbors = [idx - 1, idx + 1, idx - SIZE, idx + SIZE];
         let maxDiff = 0;
         let sumExcess = 0;
@@ -679,10 +720,14 @@ function main() {
   fs.mkdirSync(SCRATCH_DIR, { recursive: true });
 
   console.log('1. Sculpting base 1024x1024 Lake 2100 basin, coves, promontory, stream, bench & alpine crags...');
-  const { heights, pathMask, protectMask, streamMask } = buildBaseTerrain();
+  const { heights, pathMask, protectMask, streamMask, cliffMask } = buildBaseTerrain();
 
   console.log('2. Running 480,000-droplet hydraulic erosion + 4-pass granite thermal talus relaxation...');
-  const { flowAccum, sedimentDeposit } = runHydraulicAndThermalErosion(heights, protectMask);
+  const { flowAccum, sedimentDeposit } = runHydraulicAndThermalErosion(
+    heights,
+    protectMask,
+    cliffMask,
+  );
 
   // Verify key Section 3 landmark heights
   const sampleAt = (wx, wz) => {

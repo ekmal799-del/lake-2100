@@ -3,6 +3,7 @@
 > **Rule 8:** Read this file first at the start of every session. Update at the end of every phase.
 
 - **Current Phase:** **Phase 3 (Lake — Hero Alpine Water Optics & Compute Ripples) Complete** — Deployed to GitHub Pages, awaiting OnePlus Pad 3 verification & `"كمل"`
+- **Phase 3 polish (`0.3.1-phase3`, user request, on branch `claude/funny-ptolemy-asba8z`, NOT yet deployed):** ~60 m hills, detailed far ridges, dynamic-resolution fix, menu title fix — see Section 2.1
 - **Last Updated:** 2026-12-26
 - **Deployed URL:** `https://ekmal799-del.github.io/lake-2100/`
 
@@ -26,7 +27,7 @@
 ## 2. Verified Phase 3 Build, Visual Review & VM Test Evidence
 
 - **Production Footprint:**
-  - `public/assets/terrain/` + `public/libs/basis/`: **`18.50 MiB`** (`0 KB` added in Phase 3 — shore boulders reuse the CC0 Poly Haven granite KTX2 arrays).
+  - `src/assets/terrain/` (was `public/assets/terrain/`) + `public/libs/basis/`: **`18.50 MiB`** (`0 KB` added in Phase 3 — shore boulders reuse the CC0 Poly Haven granite KTX2 arrays).
   - Full `dist/` build: **`21.2 MB` (`20.2 MiB` uncompressed)** (`346.47 kB` gzipped JS + `2.04 kB` gzipped CSS; PWA precache `17 entries`, `2.26 MiB`) — well below the `40 MB` first-playable cap.
 - **Code Quality & Structure:** 43 TypeScript modules under `src/`, **every file strictly `< 500` lines** (largest: `src/main.ts` at `492`, `src/debug/stress-scene.ts` at `489`, `src/ui/hud.ts` at `482`, `src/render/pipeline.ts` at `479`), zero circular dependencies, zero `any`.
 - **Static & Unit Checks (`npm run verify`):**
@@ -50,6 +51,18 @@
   - **20× Performance ↔ Quality Mode-Switch Zero-Leak Test:**
     - `beforeTextures: 32 → afterTextures: 32`, `beforeGeometries: 49 → afterGeometries: 49`, **`leaked: false`** (verifies `StorageTexture` `256² ↔ 512²` ripple sim rebuild, `LinearFilter FramebufferTexture`, and `FloatType DepthTexture` dispose with zero leaks).
 - **OnePlus Pad 3 / 15R Hardware Metrics:** Not yet verified on the Phase 3 build — awaiting user device check.
+
+### 2.1 Phase 3 Polish (`0.3.1-phase3`)
+
+- **Hills lowered to the Section 3 layout (`scripts/generate-terrain.mjs`):** peak `119.5 m → 62.2 m`; median at 200 m from the lake `53 → 27 m`, at 350 m `84 → 45 m`. Broad valley floor, granite cliff bands, a north saddle that reveals the three towers, a real slope under the eastern dwelling terraces. Lake, shore path, building bench (`2.25 m`) and start landing (`1.45 m`) are unchanged.
+- **Far ridges (`src/world/far-ridges.ts`, `far-ridge-material.ts`):** 8 frustum-culled sectors (`768 × 88` ring, `135 K` tris in total) instead of one `30.7 K` mesh; gullies, crags and forest cover come from textures already in memory (no extra download).
+- **Ground shader:** mip bias matched to temporal upscaling, triplanar rock normals (no smearing on cliffs), organic heath / meadow patches, slope albedo rebalanced against haze.
+- **Light:** direct sun raised only while the sun is above 8°; clear-weather haze `0.00022 → 0.00016`.
+- **Dynamic resolution without GPU timestamps (`src/render/frame-load.ts`):** an idle GPU was read as overloaded, dropping resolution and fps permanently. Whether Pad 3 Chrome lacks `timestamp-query`, and so was affected, is unknown.
+- **Menu title** and every report / file label read `src/config/version.ts`.
+- **Terrain files are content-hashed** (`src/assets/terrain`), so devices that visited before do not keep the old mountains from the 30-day cache.
+- **Eye-level views 4, 6, 7, 8** were lowered with the ground.
+- **Not measured:** performance on OnePlus Pad 3.
 
 ---
 
