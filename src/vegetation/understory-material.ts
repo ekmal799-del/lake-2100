@@ -6,7 +6,7 @@ import { FOLIAGE_ALPHA_REF, PLANT_LAYER } from './forest-format.ts';
 import { ditherNoise, FoliageNodeMaterial, worldToViewNormal } from './foliage-material.ts';
 import type { PlantInstanceTable } from './instance-table.ts';
 import type { PlantVertexStorage } from './plant-storage.ts';
-import { branchSway, gustAt, type PlantUniforms, type Vec3Node, type WindFrame } from './plant-uniforms.ts';
+import { branchSway, gustAt, nightColor, type PlantUniforms, type Vec3Node, type WindFrame } from './plant-uniforms.ts';
 import type { LodRange } from './tree-material.ts';
 
 export interface UnderstoryMaterialOptions {
@@ -63,12 +63,11 @@ export function createUnderstoryMaterial(o: UnderstoryMaterialOptions): FoliageN
     leaf: living,
     transmission: float(0.5),
     visibility,
-    sheen: living.mul(0.035).add(u.rainWetness.mul(0.08)),
+    sheen: living.mul(0.014).add(u.rainWetness.mul(0.08)),
   });
   material.positionNode = positionNode;
   const tint = mix(vec3(0.84, 0.94, 0.9), vec3(1.14, 1.06, 0.74), hue).mul(mix(0.74, 1.12, health));
-  material.colorNode = albedo.rgb
-    .mul(mix(vec3(0.9), tint, living))
+  material.colorNode = nightColor(u, albedo.rgb.mul(mix(vec3(0.9), tint, living)))
     .mul(mix(0.62, 1, visibility))
     .mul(float(1).sub(u.rainWetness.mul(0.22)));
   const worldNormal = normalize(vNormal);

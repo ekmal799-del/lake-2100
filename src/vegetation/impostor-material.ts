@@ -20,7 +20,7 @@ import { CANOPY_LIGHT } from './canopy-light.ts';
 import { FOLIAGE_ALPHA_REF, IMPOSTOR } from './forest-format.ts';
 import { ditherNoise, FoliageNodeMaterial, worldToViewNormal } from './foliage-material.ts';
 import type { ImpostorBoundsTable, PlantInstanceTable } from './instance-table.ts';
-import { beforeShadowCard, behindShadowCard, gustAt, trunkSway, type FloatNode, type PlantUniforms, type Vec3Node, type WindFrame } from './plant-uniforms.ts';
+import { beforeShadowCard, behindShadowCard, gustAt, nightColor, trunkSway, type FloatNode, type PlantUniforms, type Vec3Node, type WindFrame } from './plant-uniforms.ts';
 import type { LodRange } from './tree-material.ts';
 
 export interface ImpostorTextures {
@@ -124,7 +124,7 @@ export function createImpostorMaterial(o: ImpostorOptions): FoliageNodeMaterial 
   material.castShadowPositionNode = place(false);
   material.receivedShadowPositionNode = beforeShadowCard(u, vBehind, float(1));
   const tint = mix(vec3(0.82, 0.95, 0.96), vec3(1.16, 1.05, 0.72), hue).mul(mix(0.78, 1.14, health)).mul(mix(0.8, 1.06, visibility));
-  material.colorNode = albedo.rgb.mul(tint).mul(float(1).sub(u.rainWetness.mul(0.22)));
+  material.colorNode = nightColor(u, albedo.rgb.mul(tint)).mul(float(1).sub(u.rainWetness.mul(0.22)));
   material.normalNode = worldToViewNormal(worldNormal);
   material.skyShade = (sky) => {
     const side = varying(sky(vRight.cross(vUp).add(vec3(0, 0.05, 0)).normalize()));

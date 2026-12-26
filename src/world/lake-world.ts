@@ -342,6 +342,7 @@ export async function createLakeWorld(
       wind.setWeather(weather, forceBakeEnv);
       uShadowKeyDir.value.set(st.keyDirection.x, st.keyDirection.y, st.keyDirection.z).normalize();
       forest.uniforms.keyDir.value.copy(uShadowKeyDir.value);
+      forest.uniforms.moonlit.value = 1 - THREE.MathUtils.smoothstep(st.celestial.sunAltitudeDeg, -8, -1);
       const keyAlt = st.celestial.isNightKeyLight
         ? st.celestial.moonAltitudeDeg
         : st.celestial.sunAltitudeDeg;

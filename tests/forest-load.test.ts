@@ -111,6 +111,8 @@ describe('Forest geometry stays inside the Section 9 budgets', () => {
           `${r.pose}: main ${(r.main / 1e3).toFixed(0)}k [${r.instances.join(' ')}] reflection ${(r.reflection / 1e3).toFixed(0)}k shadow ${(r.shadow / 1e3).toFixed(0)}k undergrowth ${(r.ground / 1e3).toFixed(0)}k`;
         const top = [...rows].sort((a, b) => b.main + b.ground - a.main - a.ground).slice(0, 4);
         process.stdout.write(`${mode.id}\n${[...rows.slice(0, 10), ...top].map(line).join('\n')}\n`);
+        const max = (key: 'main' | 'reflection' | 'shadow' | 'ground'): string => `${key} ${(Math.max(...rows.map((r) => r[key])) / 1e3).toFixed(0)}k`;
+        process.stdout.write(`${mode.id} maxima: ${max('main')}, ${max('reflection')}, ${max('shadow')}, ${max('ground')}\n`);
       }
       const [main, reflection, shadow, undergrowth] = budgets[mode.id];
       expect(Math.max(...rows.map((r) => r.main))).toBeLessThan(main);

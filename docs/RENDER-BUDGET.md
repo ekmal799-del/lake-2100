@@ -69,7 +69,7 @@ Main-view triangles are budgeted against Section 9 (`≤1.2M` Performance, `≤2
 | Inside dense forest: sky, terrain, dwellings, trees `500 K` / `1,000 K`, undergrowth `200 K` / `480 K`, water, robots | `1,152 K` | `2,152 K` |
 | At the main building: sky, terrain, building `280 K` / `620 K`, dwellings, forest and undergrowth together `400 K` / `980 K`, water, robots | `1,132 K` | `2,272 K` |
 
-`tests/forest-load.test.ts` runs the real culling code over the ten fixed views, 350 poses in the forest and 48 around the building site and fails when a share is exceeded. Measured maxima: dense forest trees `404 K` / `785 K`, undergrowth `116 K` / `302 K`; at the building `223 K` / `607 K` for both together.
+`tests/forest-load.test.ts` runs the real culling code over the ten fixed views, 350 poses in the forest and 48 around the building site and fails when a share is exceeded. Measured maxima: dense forest trees `404 K` / `785 K`, undergrowth `138 K` / `353 K`, tree shadows `176 K` / `438 K`, tree reflection `22 K` / `53 K`; at the building `223 K` / `613 K` for both together.
 
 ---
 

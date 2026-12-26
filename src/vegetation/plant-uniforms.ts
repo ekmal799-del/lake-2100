@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { float, positionWorld, sin, uniform, vec3 } from 'three/tsl';
+import { dot, float, mix, positionWorld, sin, uniform, vec3 } from 'three/tsl';
 import type { ReadonlyWindState } from '../core/wind.ts';
 
 export type FloatNode = THREE.Node<'float'>;
@@ -26,6 +26,8 @@ export class PlantUniforms {
   /** Rotates the cross-fade dither every frame; temporal accumulation then resolves it to a blend. */
   readonly ditherFrame = uniform(0);
   readonly rainWetness = uniform(0);
+  /** 0 by day, 1 when only the moon lights the leaves. */
+  readonly moonlit = uniform(0);
   /** Eye distance, scaled by the tree's detail bias, from which its shadow is cast by a flat card. */
   readonly cardShadowFrom = uniform(50);
 
@@ -50,6 +52,10 @@ export class PlantUniforms {
  * in the middle of the crown and would cut a straight, slanted shadow edge across its own tree.
  */
 export const behindShadowCard = (u: PlantUniforms, centre: Vec3Node, point: Vec3Node): FloatNode => centre.sub(point).dot(u.keyDir);
+
+/** The eye sees hardly any colour by moonlight; without this, leaves glow green in a blue night. */
+export const nightColor = (u: PlantUniforms, day: Vec3Node): Vec3Node =>
+  mix(day, vec3(0.9, 1, 1.12).mul(dot(day, vec3(0.2126, 0.7152, 0.0722))), u.moonlit.mul(0.68));
 
 /** Where to look up received shadows so that only other trees' cards can shade the point. */
 export const beforeShadowCard = (u: PlantUniforms, behind: FloatNode, share: FloatNode): Vec3Node =>

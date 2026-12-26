@@ -199,7 +199,7 @@ def litter_layer(src: Path) -> Canvas:
     alder = acg(src, "LeafSet024")
     ned = [cut(needles, b, rotate=90, gain=(0.72, 0.66, 0.62), sat=0.7) for b in ((48, 488, 1120, 840), (48, 1680, 1008, 1848), (1192, 728, 1968, 880))]
     twigs = [cut(twig, (552, 1000, 960, 2048), gain=(0.7, 0.68, 0.66), sat=0.6), cut(twig, (976, 1352, 1192, 2048), gain=(0.7, 0.68, 0.66), sat=0.6)]
-    brown = dict(gain=(0.66, 0.50, 0.42), sat=0.30)
+    brown = dict(gain=(0.62, 0.53, 0.44), sat=0.30)
     dead = [cut(oldleaf, (816, 1128, 1184, 1944), **brown), cut(alder, (776, 1376, 1264, 2032), **brown), cut(alder, (88, 8, 600, 672), **brown)]
     sprig = [cut(moss, b, gain=(0.80, 0.92, 0.70), sat=0.85) for b in ((1370, 560, 1720, 1010), (860, 1380, 1190, 1860), (1560, 1370, 1880, 1850))]
     rng = random.Random(101)
@@ -225,8 +225,8 @@ def litter_layer(src: Path) -> Canvas:
 
     cells = [
         scatter([(ned, 85, 0.14, 0.24, 0.8), (twigs, 7, 0.32, 0.6, 0.7)]),
-        scatter([(ned, 26, 0.12, 0.2, 0.7), (dead, 17, 0.13, 0.2, 0.85), (twigs, 3, 0.25, 0.4, 0.7)]),
-        scatter([(dead, 11, 0.11, 0.17, 0.7), (twigs, 16, 0.25, 0.55, 0.75), (ned, 20, 0.12, 0.2, 0.7)]),
+        scatter([(ned, 26, 0.12, 0.2, 0.7), (dead, 60, 0.05, 0.095, 0.8), (twigs, 3, 0.25, 0.4, 0.7)]),
+        scatter([(dead, 34, 0.045, 0.085, 0.7), (twigs, 16, 0.25, 0.55, 0.75), (ned, 20, 0.12, 0.2, 0.7)]),
         cushion(),
     ]
     out = Canvas(SIZE, SIZE)

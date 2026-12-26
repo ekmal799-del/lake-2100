@@ -279,3 +279,4 @@ All read in the installed `three@0.188.0` source.
 8. **`EnvironmentNode` filters the sky map per pixel.** Leaves evaluate it per vertex with `varying(env.context({ getUV, getTextureLevel }))` (`LeafSkyNode`).
 9. **`renderer.compileAsync(scene, camera)` skips invisible objects and the reflection, shadow and MRT variants.** `LakeWorld.warmUp` renders one hidden frame with every draw list holding one plant instead.
 10. **`TextureNode.bias()` needs a node** in the typings: `.bias(float(0.6))`.
+11. **`MeshStandardNodeMaterial.setupSpecular()` assigns `specularColor`, `specularColorBlended` and `specularF90`** (all exported by `three/tsl`). `aoNode` does not reduce the grazing Fresnel term enough: rough ground mirrored the whole sky and looked like grey plaster. `GroundNodeMaterial` overrides the method and scales all three by one node.

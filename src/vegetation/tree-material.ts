@@ -29,6 +29,7 @@ import {
   branchSway,
   gustAt,
   leafFlutter,
+  nightColor,
   trunkSway,
   type FloatNode,
   type PlantUniforms,
@@ -80,6 +81,8 @@ export interface TreeMaterialOptions {
 
 /** Moss colour in linear reflectance; follows the ground's moss layer. */
 const MOSS = vec3(0.052, 0.077, 0.02);
+/** Humus splashed and grown up the foot of a trunk. */
+const SOIL = vec3(0.034, 0.03, 0.017);
 
 export function createTreeMaterial(o: TreeMaterialOptions): FoliageNodeMaterial {
   const { uniforms: u, table, bounds, storage, textures, range } = o;
@@ -147,7 +150,7 @@ export function createTreeMaterial(o: TreeMaterialOptions): FoliageNodeMaterial 
     leaf: isLeaf,
     transmission: detail.a,
     visibility,
-    sheen: isLeaf.mul(0.05).add(u.rainWetness.mul(0.09)),
+    sheen: isLeaf.mul(0.024).add(u.rainWetness.mul(0.09)),
   });
   material.positionNode = positionNode;
   material.castShadowPositionNode = castShadowPositionNode;
@@ -170,11 +173,12 @@ export function createTreeMaterial(o: TreeMaterialOptions): FoliageNodeMaterial 
     // Fallen wood is overgrown from above, standing trunks from the root up on their north side
     const damp = rigid
       ? smoothstep(0.05, 0.8, worldNormal.y.add(hue.mul(0.6)).add(relief.x.mul(0.25)).sub(0.1)).mul(0.9)
-      : smoothstep(2.6, 0.1, height.add(relief.y.mul(0.5)).add(health.mul(1.6))).mul(shadeSide.mul(0.8).add(0.25));
+      : smoothstep(2.6, 0.1, height.add(relief.y.mul(0.5)).add(health.mul(1.1))).mul(shadeSide.mul(0.8).add(0.25));
     const endGrain = step(TREE_LAYER.endGrain - 0.5, vUv.z).oneMinus();
     bark = mix(bark, MOSS.mul(barkLight.mul(0.9).add(0.55)), damp.mul(endGrain).mul(smoothstep(0.75, 0.35, barkLight.sub(damp.mul(0.5)))));
   }
-  material.colorNode = mix(albedo.rgb.mul(leafTint), bark, isBark).mul(float(1).sub(u.rainWetness.mul(0.22)));
+  if (!rigid) bark = mix(bark, SOIL, smoothstep(1.05, 0.04, height.add(relief.x.add(relief.y).mul(0.3)).add(hue.sub(0.5).mul(0.4))).mul(0.88));
+  material.colorNode = nightColor(u, mix(albedo.rgb.mul(leafTint), bark, isBark)).mul(float(1).sub(u.rainWetness.mul(0.22)));
   material.normalNode = surfaceNormal;
   // Bark relief still has to read in the shade: facets turned upwards receive a little more sky
   const lift = surfaceNormal.sub(viewNormal).dot(worldToViewNormal(vec3(0, 1, 0))).mul(0.7);

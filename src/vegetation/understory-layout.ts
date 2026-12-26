@@ -1,6 +1,7 @@
 import { createPrng } from '../core/math.ts';
 import { COVER_HALF_SPAN, type ForestLayout } from './forest-format.ts';
 import { UNDERSTORY_INDIVIDUALS, understoryVariant, type UnderstoryKind } from './generator/understory-builder.ts';
+import { colliderRadius } from './generator/tree-species.ts';
 import { PlantInstanceTable } from './instance-table.ts';
 
 export interface CanopyMap {
@@ -51,6 +52,7 @@ const TRAITS: Record<UnderstoryKind, KindTraits> = {
   reed: { scale: [0.8, 1.12], range: 1, settle: 0, height: 2.7, reach: 1 },
 };
 const KINDS = Object.keys(TRAITS) as UnderstoryKind[];
+const FOOT_PLANTS = 4;
 
 const hash = (ix: number, iz: number): number => {
   const h = Math.imul(ix, 374761393) + Math.imul(iz, 668265263);
@@ -167,6 +169,20 @@ export function plantUnderstory(
       const pick = rng() * weigh(sums, x, z, shade, wet);
       const kind = KINDS[sums.findIndex((s) => pick < s)] ?? 'meadow';
       cover.add(kind, x, z, ground, rng, rng() > share, 0.55 + 0.45 * wet);
+    }
+  }
+  // Moss, herbs and ferns gather at the foot of every trunk, where bark would otherwise meet bare soil
+  for (const tree of layout.trees) {
+    if (tree.x * tree.x + tree.z * tree.z > radius * radius) continue;
+    if (rng() > at(layout.density, tree.x, tree.z) + 0.15) continue;
+    const wet = at(layout.moisture, tree.x, tree.z);
+    const start = rng() * Math.PI * 2;
+    for (let i = 0; i < FOOT_PLANTS; i += 1) {
+      const angle = start + ((i + rng() * 0.6) / FOOT_PLANTS) * Math.PI * 2;
+      const out = colliderRadius(tree) + 0.02 + rng() * 0.12;
+      const pick = rng();
+      const kind = pick < 0.62 ? 'moss' : pick < 0.86 ? 'herb' : 'fern';
+      cover.add(kind, tree.x + Math.cos(angle) * out, tree.z + Math.sin(angle) * out, ground, rng, i > 1, 0.6 + 0.4 * wet);
     }
   }
   return { cover: cover.finish(), reeds: reeds.finish() };
