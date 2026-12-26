@@ -65,7 +65,7 @@ src/
 │   └── precipitation.ts    # GPU compute rain streaks + roof-drip masking (no rain indoors/under roof)
 ├── world/                  # Layer 2 — Terrain heightfield, erosion, 5-material blend, paths, far ridges
 │   ├── terrain-data.ts     # Deterministic terrain/bathymetry/moisture/slope field & height queries
-│   ├── terrain-mesh.ts     # Chunked LOD terrain mesh + 5-material TSL splat shader (zero tiling)
+│   ├── terrain-surface.ts  # Drawn terrain triangles: chunk meshes, plant heights, walkable collision mesh
 │   ├── path-system.ts      # 670 m loop: timber boardwalk, compacted gravel, stepping stones, footbridge
 │   ├── stream.ts           # North-east rocky stream channel & flowing water ribbons
 │   └── backdrop.ts         # Layered forested ridges (400 m–4 km) & 3 distant northern towers (1.6 km)
