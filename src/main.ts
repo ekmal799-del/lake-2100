@@ -66,7 +66,6 @@ async function bootstrap(): Promise<void> {
     0.15,
     5200,
   );
-  camera.layers.enableAll();
 
   const clock = new FixedClock(WORLD_CONSTANTS.fixedStepSec);
   clock.setFrozen(urlParams.freeze);

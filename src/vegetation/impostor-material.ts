@@ -20,7 +20,7 @@ import { CANOPY_LIGHT } from './canopy-light.ts';
 import { FOLIAGE_ALPHA_REF, IMPOSTOR } from './forest-format.ts';
 import { ditherNoise, FoliageNodeMaterial, worldToViewNormal } from './foliage-material.ts';
 import type { ImpostorBoundsTable, PlantInstanceTable } from './instance-table.ts';
-import { gustAt, trunkSway, type FloatNode, type PlantUniforms, type Vec3Node, type WindFrame } from './plant-uniforms.ts';
+import { beforeShadowCard, behindShadowCard, gustAt, trunkSway, type FloatNode, type PlantUniforms, type Vec3Node, type WindFrame } from './plant-uniforms.ts';
 import type { LodRange } from './tree-material.ts';
 
 export interface ImpostorTextures {
@@ -56,6 +56,7 @@ export function createImpostorMaterial(o: ImpostorOptions): FoliageNodeMaterial 
   const vUp = varyingProperty('vec3', 'cardUp');
   const vTraits = varyingProperty('vec2', 'cardTraits');
   const vFade = varyingProperty('vec2', 'cardFade');
+  const vBehind = varyingProperty('float', 'cardBehind');
 
   const place = (motion: boolean): Vec3Node => Fn(() => {
     const inst = table.read();
@@ -87,6 +88,7 @@ export function createImpostorMaterial(o: ImpostorOptions): FoliageNodeMaterial 
       .add(right.mul(corner.x.mul(frame.x).mul(inst.scale)))
       .add(up.mul(corner.y.mul(frame.y).mul(inst.scale)))
       .toVar();
+    vBehind.assign(behindShadowCard(u, centre, p));
     const height = p.y.sub(inst.base.y).max(0);
     const swayAt = (f: WindFrame): Vec3Node => trunkSway(u, f, gustAt(u, f, inst.base.xz), height, inst.phase);
     if (motion) positionPrevious.assign(p.add(swayAt(u.before)));
@@ -120,6 +122,7 @@ export function createImpostorMaterial(o: ImpostorOptions): FoliageNodeMaterial 
   });
   material.positionNode = place(true);
   material.castShadowPositionNode = place(false);
+  material.receivedShadowPositionNode = beforeShadowCard(u, vBehind, float(1));
   const tint = mix(vec3(0.82, 0.95, 0.96), vec3(1.16, 1.05, 0.72), hue).mul(mix(0.78, 1.14, health)).mul(mix(0.8, 1.06, visibility));
   material.colorNode = albedo.rgb.mul(tint).mul(float(1).sub(u.rainWetness.mul(0.22)));
   material.normalNode = worldToViewNormal(worldNormal);

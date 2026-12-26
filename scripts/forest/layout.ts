@@ -118,7 +118,8 @@ function pickVariant(x: number, z: number, s: Site): number {
     pick -= w;
     if (pick <= 0) break;
   }
-  if ((id === 'spruce' || id === 'larch') && rng() < 0.028) id = 'snag';
+  // Dead trees stay among the living ones near the walker; alone on a far ridge they read as masts
+  if ((id === 'spruce' || id === 'larch') && rng() < 0.045 && Math.hypot(x, z) < 205) id = 'snag';
   const young = 0.17 + 0.3 * smoothstep(0.02, 0.3, fbm(x * 0.03 + 1.9, z * 0.03 + 8.8, 2));
   const r = rng();
   const age = r < young ? 0 : r < young + 0.36 ? 1 : r < young + 0.36 + 0.31 ? 2 : 3;

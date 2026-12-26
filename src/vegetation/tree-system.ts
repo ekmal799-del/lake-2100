@@ -131,6 +131,7 @@ export class TreeSystem {
           textures: textures.tree,
           range,
           detail: level === 0 ? 'near' : level === 1 ? 'mid' : 'far',
+          ...(level > 0 ? { bounds: boundsTable } : {}),
         }),
       );
     const cards = (name: string, range: LodRange, facing: 'eye' | 'light', mirrored = false): THREE.Material =>
@@ -188,6 +189,7 @@ export class TreeSystem {
 
   setConfig(config: VegetationConfig): void {
     this.config = config;
+    this.uniforms.cardShadowFrom.value = config.shadowGeometryDistances[1];
     const [a, b, c] = config.treeLodDistances;
     this.ranges[0].set(-1e3, a);
     this.ranges[1].set(a, b);

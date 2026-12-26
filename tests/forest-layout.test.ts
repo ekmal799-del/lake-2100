@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { flood, walkableSlope } from '../scripts/forest/walk-area.ts';
 import { WORLD_CONSTANTS } from '../src/config/types.ts';
+import { BENCHMARK_WAYPOINTS } from '../src/debug/benchmark.ts';
 import { colliderRadius, INDIVIDUALS_PER_SPECIES, TREE_SPECIES } from '../src/vegetation/generator/tree-species.ts';
 import { ground, layout } from './forest-assets.ts';
 
@@ -53,6 +54,24 @@ describe('Forest layout', () => {
       cells.set(key, [...(cells.get(key) ?? []), t]);
     }
     expect(copies / layout.trees.length).toBeLessThan(0.01);
+  });
+
+  it('leads the benchmark route through dense forest without crossing a trunk', () => {
+    let densest = 0;
+    for (let k = 1; k < BENCHMARK_WAYPOINTS.length; k += 1) {
+      const [a, b] = [BENCHMARK_WAYPOINTS[k - 1], BENCHMARK_WAYPOINTS[k]];
+      if (!a || !b || Math.min(a.pos[1], b.pos[1]) > 20) continue;
+      for (let f = 0; f <= 1; f += 0.01) {
+        const [x, y, z] = [0, 1, 2].map((i) => (a.pos[i] ?? 0) + ((b.pos[i] ?? 0) - (a.pos[i] ?? 0)) * f) as [number, number, number];
+        const above = y - ground.sampleHeight(x, z);
+        expect(above, `leg ${k}`).toBeGreaterThan(0.8);
+        if (above > 4) continue;
+        const around = layout.trees.filter((t) => Math.hypot(t.x - x, t.z - z) < 25);
+        densest = Math.max(densest, around.length);
+        for (const t of around) expect(Math.hypot(t.x - x, t.z - z) - colliderRadius(t), `leg ${k} at ${f}`).toBeGreaterThan(0.25);
+      }
+    }
+    expect(densest).toBeGreaterThan(60);
   });
 
   it('leaves the main building, the dwelling terraces, the start and the water clear', () => {

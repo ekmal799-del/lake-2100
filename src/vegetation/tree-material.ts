@@ -21,9 +21,11 @@ import { uTemporalLodBias } from '../render/texture-lod.ts';
 import { CANOPY_LIGHT } from './canopy-light.ts';
 import { FIRST_BARK_LAYER, FOLIAGE_ALPHA_REF, TREE_LAYER } from './forest-format.ts';
 import { bumpNormal, ditherNoise, FoliageNodeMaterial, worldToViewNormal } from './foliage-material.ts';
-import type { PlantInstanceTable } from './instance-table.ts';
+import type { ImpostorBoundsTable, PlantInstanceTable } from './instance-table.ts';
 import type { PlantVertexStorage } from './plant-storage.ts';
 import {
+  beforeShadowCard,
+  behindShadowCard,
   branchSway,
   gustAt,
   leafFlutter,
@@ -67,6 +69,8 @@ export interface TreeMaterialOptions {
   readonly name: string;
   readonly uniforms: PlantUniforms;
   readonly table: PlantInstanceTable;
+  /** Set on standing trees whose shadow may come from a flat card. */
+  readonly bounds?: ImpostorBoundsTable;
   readonly storage: PlantVertexStorage;
   readonly textures: TreeTextures;
   readonly range: LodRange;
@@ -78,13 +82,14 @@ export interface TreeMaterialOptions {
 const MOSS = vec3(0.052, 0.077, 0.02);
 
 export function createTreeMaterial(o: TreeMaterialOptions): FoliageNodeMaterial {
-  const { uniforms: u, table, storage, textures, range } = o;
+  const { uniforms: u, table, bounds, storage, textures, range } = o;
   const near = o.detail === 'near';
   const rigid = o.detail === 'rigid';
   const vUv = varyingProperty('vec3', 'plantUvLayer');
   const vNormal = varyingProperty('vec3', 'plantNormal');
   const vTraits = varyingProperty('vec4', 'plantTraits'); // visibility, hue, health, height above ground
   const vFade = varyingProperty('vec2', 'plantFade');
+  const vCard = varyingProperty('vec2', 'plantShadowCard'); // metres behind the card, share of the card
 
   const positionNode = Fn(() => {
     const inst = table.read();
@@ -97,6 +102,10 @@ export function createTreeMaterial(o: TreeMaterialOptions): FoliageNodeMaterial 
     vTraits.assign(vec4(v.visibility, inst.hue, inst.health, height));
     const eyeDistance = length(inst.base.sub(u.viewPos)).mul(inst.lodBias);
     vFade.assign(range.weights(eyeDistance));
+    if (bounds) {
+      const centre = inst.toWorld(vec3(0, bounds.read(inst.variant).z, 0));
+      vCard.assign(vec2(behindShadowCard(u, centre, rest), smoothstep(u.cardShadowFrom.mul(0.9), u.cardShadowFrom, eyeDistance)));
+    }
     if (rigid) {
       positionPrevious.assign(rest);
       return rest;
@@ -142,6 +151,7 @@ export function createTreeMaterial(o: TreeMaterialOptions): FoliageNodeMaterial 
   });
   material.positionNode = positionNode;
   material.castShadowPositionNode = castShadowPositionNode;
+  if (bounds) material.receivedShadowPositionNode = beforeShadowCard(u, vCard.x, vCard.y);
 
   // Every individual has its own green: bluish to yellowish, lush to worn
   const leafTint = mix(vec3(0.82, 0.95, 0.96), vec3(1.16, 1.05, 0.72), hue)

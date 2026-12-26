@@ -162,15 +162,15 @@ def reed_layer(src: Path) -> Canvas:
             side = 1 if k % 2 else -1
             x, y, head = along(stem, t)
             length = SIZE * rng.uniform(0.17, 0.24)
-            a = head + side * math.radians(rng.uniform(20, 42))
+            a = head + side * math.radians(rng.uniform(14, 58))
             p = rng.choice(dry[1:] if straw else green)
             c.paste(p, x, y, length, a, shade=rng.uniform(0.75, 1.1), z=0.5 + rng.uniform(0, 0.4), flip=side < 0,
-                    width_scale=rng.uniform(2.0, 3.0))
+                    width_scale=rng.uniform(1.2, 1.9))
         if i in (1, 2):
             x, y, head = along(stem, 0.97)
             for k in range(5):
                 c.paste(heads[k % 2], x, y + 60, SIZE * rng.uniform(0.17, 0.22), head + rng.uniform(-0.22, 0.30),
-                        shade=0.7, z=1.0, tint=(0.80, 0.66, 0.62), width_scale=1.8)
+                        shade=0.72, z=1.0, tint=(0.66, 0.64, 0.68), width_scale=1.5)
         place(out, c, i * col, 0)
     return out
 

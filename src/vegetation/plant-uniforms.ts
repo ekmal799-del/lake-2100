@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { float, sin, uniform, vec3 } from 'three/tsl';
+import { float, positionWorld, sin, uniform, vec3 } from 'three/tsl';
 import type { ReadonlyWindState } from '../core/wind.ts';
 
 export type FloatNode = THREE.Node<'float'>;
@@ -26,6 +26,8 @@ export class PlantUniforms {
   /** Rotates the cross-fade dither every frame; temporal accumulation then resolves it to a blend. */
   readonly ditherFrame = uniform(0);
   readonly rainWetness = uniform(0);
+  /** Eye distance, scaled by the tree's detail bias, from which its shadow is cast by a flat card. */
+  readonly cardShadowFrom = uniform(50);
 
   update(camera: THREE.Camera, wind: ReadonlyWindState, timeSec: number, frozen: boolean): void {
     this.viewPos.value.copy(camera.position);
@@ -42,6 +44,16 @@ export class PlantUniforms {
     this.rainWetness.value = wind.rainIntensity;
   }
 }
+
+/**
+ * Metres a point lies behind the plane of its tree's shadow card, seen from the light. The card stands
+ * in the middle of the crown and would cut a straight, slanted shadow edge across its own tree.
+ */
+export const behindShadowCard = (u: PlantUniforms, centre: Vec3Node, point: Vec3Node): FloatNode => centre.sub(point).dot(u.keyDir);
+
+/** Where to look up received shadows so that only other trees' cards can shade the point. */
+export const beforeShadowCard = (u: PlantUniforms, behind: FloatNode, share: FloatNode): Vec3Node =>
+  positionWorld.add(u.keyDir.mul(behind.max(0).add(0.8).mul(share)));
 
 /** Gust intensity 0..1 of the wind field at a ground position: broad waves travelling downwind. */
 export function gustAt(u: PlantUniforms, frame: WindFrame, ground: Vec2Node): FloatNode {

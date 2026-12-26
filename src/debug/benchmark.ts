@@ -4,7 +4,7 @@ import type { PacingSnapshot } from '../core/frame-pacing.ts';
 import type { FrameRenderTelemetry } from '../render/pipeline.ts';
 import type { BenchmarkPassSummary } from './report-format.ts';
 
-interface RouteWaypoint {
+export interface RouteWaypoint {
   readonly pos: readonly [number, number, number];
   readonly lookAt: readonly [number, number, number];
 }
@@ -12,14 +12,16 @@ interface RouteWaypoint {
 /**
  * Deterministic 90-second benchmark route covering:
  * 1. Lake overview (west boardwalk -> north shore)
- * 2. Dense shoreline foliage walk
- * 3. South-shore building / interior enclosure approach
+ * 2. Walk through the dense forest above the north shore, between the trunks at eye height
+ * 3. Shoreline foliage and the south-shore building approach
  * 4. High drone orbit (75 m altitude)
  */
-const BENCHMARK_WAYPOINTS: readonly RouteWaypoint[] = [
+export const BENCHMARK_WAYPOINTS: readonly RouteWaypoint[] = [
   { pos: [-118, 3.6, 30], lookAt: [-20, 4.0, 74] },
-  { pos: [-86, 4.5, -28], lookAt: [-10, 4.0, 58] },
-  { pos: [10, 5.0, -76], lookAt: [-20, 4.5, 72] },
+  { pos: [-86, 9.0, -28], lookAt: [-10, 4.0, 58] },
+  { pos: [10, 5.0, -75.4], lookAt: [-20, 4.5, 72] },
+  { pos: [42.8, 5.62, -94.4], lookAt: [60, 6.6, -93.4] },
+  { pos: [68.6, 8.11, -92.8], lookAt: [84, 5.0, -52] },
   { pos: [98, 4.8, -18], lookAt: [-15, 4.0, 62] },
   { pos: [65, 4.2, 68], lookAt: [-20, 4.2, 74] },
   { pos: [-20, 4.0, 75], lookAt: [5, 3.5, -30] },

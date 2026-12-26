@@ -58,3 +58,47 @@ All external textures below are verified **CC0 1.0 (Public Domain)** from Poly H
 
 **Total Phase 2 Runtime Assets:** `18.50 MiB` (`dist/` full build `20.2 MiB` / `21.2 MB` uncompressed — well under the `40 MB` first-playable cap).
 
+### 4.3 External CC0 Plant Scans (Phase 4, packed by `scripts/forest/`)
+
+Downloaded by `scripts/forest/fetch-sources.py`; the scans themselves are not shipped, only the packed arrays in 4.4.
+
+| Asset | Source | Direct URL | License | Used for |
+|---|---|---|---|---|
+| `fir_tree_01` | Poly Haven | `https://polyhaven.com/a/fir_tree_01` | CC0 1.0 | spruce twigs and bark |
+| `pine_tree_01` | Poly Haven | `https://polyhaven.com/a/pine_tree_01` | CC0 1.0 | pine twigs |
+| `fern_02` | Poly Haven | `https://polyhaven.com/a/fern_02` | CC0 1.0 | fern fronds |
+| `grass_medium_02` | Poly Haven | `https://polyhaven.com/a/grass_medium_02` | CC0 1.0 | dry grass and straw blades |
+| `shrub_04` | Poly Haven | `https://polyhaven.com/a/shrub_04` | CC0 1.0 | shrub shoots |
+| `periwinkle_plant` | Poly Haven | `https://polyhaven.com/a/periwinkle_plant` | CC0 1.0 | shrub shoots |
+| `nettle_plant` | Poly Haven | `https://polyhaven.com/a/nettle_plant` | CC0 1.0 | nettles |
+| `searsia_lucida` | Poly Haven | `https://polyhaven.com/a/searsia_lucida` | CC0 1.0 | fallen twigs |
+| `moss_01` | Poly Haven | `https://polyhaven.com/a/moss_01` | CC0 1.0 | moss cushions |
+| `pine_bark` | Poly Haven | `https://polyhaven.com/a/pine_bark` | CC0 1.0 | pine bark |
+| `sakura_bark` | Poly Haven | `https://polyhaven.com/a/sakura_bark` | CC0 1.0 | birch bark relief |
+| `bark_brown_01` | Poly Haven | `https://polyhaven.com/a/bark_brown_01` | CC0 1.0 | dead wood |
+| `LeafSet001` | ambientCG | `https://ambientcg.com/a/LeafSet001` | CC0 1.0 | birch, shrub and fallen leaves |
+| `LeafSet004` | ambientCG | `https://ambientcg.com/a/LeafSet004` | CC0 1.0 | heart-shaped herb leaves |
+| `LeafSet010` | ambientCG | `https://ambientcg.com/a/LeafSet010` | CC0 1.0 | maple leaves |
+| `LeafSet014` | ambientCG | `https://ambientcg.com/a/LeafSet014` | CC0 1.0 | birch leaves |
+| `LeafSet018` | ambientCG | `https://ambientcg.com/a/LeafSet018` | CC0 1.0 | ribbed herb leaves |
+| `LeafSet024` | ambientCG | `https://ambientcg.com/a/LeafSet024` | CC0 1.0 | alder and fallen leaves |
+| `LeafSet026` | ambientCG | `https://ambientcg.com/a/LeafSet026` | CC0 1.0 | lobed herb leaves |
+| `Foliage001` | ambientCG | `https://ambientcg.com/a/Foliage001` | CC0 1.0 | green grass, sedge and reed blades |
+| `Foliage002` | ambientCG | `https://ambientcg.com/a/Foliage002` | CC0 1.0 | seed heads |
+| `Foliage003` | ambientCG | `https://ambientcg.com/a/Foliage003` | CC0 1.0 | seed heads |
+| `PineNeedles001` | ambientCG | `https://ambientcg.com/a/PineNeedles001` | CC0 1.0 | needle litter |
+| `Bark011` | ambientCG | `https://ambientcg.com/a/Bark011` | CC0 1.0 | alder and maple bark |
+
+### 4.4 Shipped Forest Assets (`src/assets/forest/`)
+
+Tree, undergrowth and dead-wood shapes are generated in the browser from code (`src/vegetation/generator/`); no model files are downloaded. Larch needles are drawn by code.
+
+| File | Content | Script | Format | Size (KB) |
+|---|---|---|---|---:|
+| `tree-albedo.ktx2` | 12 layers: six foliage sprays, four barks, dead wood, end grain | `pack-foliage.py` | `1024²` sRGB, BasisLZ | `@tree-albedo@` |
+| `tree-detail.ktx2` | same layers: normal, roughness, light transmission | `pack-foliage.py` | `512²`, UASTC + Zstd | `@tree-detail@` |
+| `plant-albedo.ktx2` | 7 layers: fern, blades, tufts, shrubs, herbs, reeds, litter | `pack-foliage.py` | `1024²` sRGB, BasisLZ | `@plant-albedo@` |
+| `impostor-albedo.ktx2` | far trees: 28 individuals × 8 azimuths × 3 elevations | `bake-impostors.ts`, `pack-impostors.py` | `1024×768 × 28` sRGB | `@impostor-albedo@` |
+| `impostor-normal.ktx2` | far trees: normal and crown visibility | `bake-impostors.ts`, `pack-impostors.py` | `512×384 × 28` | `@impostor-normal@` |
+| `forest-layout.dat` | 17 thousand trees, 380 pieces of dead wood, undergrowth cover map | `layout.ts` | gzip binary | `@forest-layout@` |
+
