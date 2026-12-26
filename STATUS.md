@@ -3,7 +3,7 @@
 > **Rule 8:** Read this file first at the start of every session. Update at the end of every phase.
 
 - **Current Phase:** **Phase 3 (Lake — Hero Alpine Water Optics & Compute Ripples) Complete** — Deployed to GitHub Pages, awaiting OnePlus Pad 3 verification & `"كمل"`
-- **Phase 3 polish (`0.3.1-phase3`, user request, on branch `claude/funny-ptolemy-asba8z`, NOT yet deployed):** ~60 m hills, detailed far ridges, dynamic-resolution fix, menu title fix — see Section 2.1
+- **Phase 3 polish (`0.3.1-phase3`, user request, merged to `main` with user approval on 2026-12-26):** ~60 m hills, detailed far ridges, dynamic-resolution fix, menu title fix — see Section 2.1
 - **Last Updated:** 2026-12-26
 - **Deployed URL:** `https://ekmal799-del.github.io/lake-2100/`
 
@@ -62,6 +62,7 @@
 - **Menu title** and every report / file label read `src/config/version.ts`.
 - **Terrain files are content-hashed** (`src/assets/terrain`), so devices that visited before do not keep the old mountains from the 30-day cache.
 - **Eye-level views 4, 6, 7, 8** were lowered with the ground.
+- **CI smoke test (run `51978510983`, Mesa Lavapipe):** 0 errors, 4 pixel checks passed, 20× mode switch `leaked: false` (textures `32 → 32`, geometries `55 → 55`). Performance View 1: main `282,142`, shadow `34,848`, reflection `228,824`, draws `102`, tracked GPU memory `62.4 MB`. `vitest`: 39 / 39.
 - **Not measured:** performance on OnePlus Pad 3.
 
 ---
