@@ -18,6 +18,7 @@ import {
   vertexIndex,
 } from 'three/tsl';
 import { uTemporalLodBias } from '../render/texture-lod.ts';
+import { CANOPY_LIGHT } from './canopy-light.ts';
 import { FIRST_BARK_LAYER, FOLIAGE_ALPHA_REF, TREE_LAYER } from './forest-format.ts';
 import { bumpNormal, ditherNoise, FoliageNodeMaterial, worldToViewNormal } from './foliage-material.ts';
 import type { PlantInstanceTable } from './instance-table.ts';
@@ -56,9 +57,9 @@ export class LodRange {
   }
 
   /** x: share faded in at the near boundary, y: share faded out at the far boundary. */
-  weights(distance: FloatNode): THREE.Node<'vec2'> {
-    const ramp = (edge: FloatNode): FloatNode => distance.sub(edge.mul(1 - FADE_BAND)).div(edge.mul(FADE_BAND).max(1e-3)).clamp();
-    return vec2(ramp(this.near), ramp(this.far));
+  weights(distance: FloatNode, farDistance = distance): THREE.Node<'vec2'> {
+    const ramp = (d: FloatNode, edge: FloatNode): FloatNode => d.sub(edge.mul(1 - FADE_BAND)).div(edge.mul(FADE_BAND).max(1e-3)).clamp();
+    return vec2(ramp(distance, this.near), ramp(farDistance, this.far));
   }
 }
 
@@ -146,7 +147,7 @@ export function createTreeMaterial(o: TreeMaterialOptions): FoliageNodeMaterial 
   const leafTint = mix(vec3(0.82, 0.95, 0.96), vec3(1.16, 1.05, 0.72), hue)
     .mul(mix(0.78, 1.14, health))
     .mul(mix(0.8, 1.06, visibility));
-  const barkTint = mix(vec3(0.72, 0.72, 0.74), vec3(1.05, 1.0, 0.94), hue).mul(0.92);
+  const barkTint = mix(vec3(0.8, 0.74, 0.68), vec3(1.1, 0.98, 0.86), hue);
   const worldNormal = normalize(vNormal);
   const relief = detail.xy.mul(2).sub(1);
   const viewNormal = worldToViewNormal(worldNormal);
@@ -168,7 +169,7 @@ export function createTreeMaterial(o: TreeMaterialOptions): FoliageNodeMaterial 
   // Bark relief still has to read in the shade: facets turned upwards receive a little more sky
   const lift = surfaceNormal.sub(viewNormal).dot(worldToViewNormal(vec3(0, 1, 0))).mul(0.7);
   const relieved: FloatNode = o.detail === 'far' ? float(1) : lift.add(1);
-  material.skyShade = (sky) => varying(sky(vNormal)).mul(relieved);
+  material.skyShade = (sky) => varying(sky(vNormal)).mul(relieved).mul(mix(vec3(1), CANOPY_LIGHT, isBark.mul(0.6).add(isLeaf.mul(0.3))));
 
   const noise = ditherNoise(u);
   const solid = albedo.a.greaterThan(FOLIAGE_ALPHA_REF).or(isBark.greaterThan(0.5));

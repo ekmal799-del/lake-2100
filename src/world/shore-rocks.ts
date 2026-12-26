@@ -28,6 +28,7 @@ import type { TerrainGroundTextureArrays } from './terrain-material.ts';
 
 export interface ShoreRocksHandle {
   readonly group: THREE.Group;
+  readonly material: THREE.Material;
   setWaterOptics(
     timeSec: number,
     sunDir: THREE.Vector3,
@@ -371,6 +372,7 @@ export function buildAlpineShoreRocks(
 
   return {
     group,
+    material: rockMat,
     setWaterOptics(timeSec, sunDir, sunColor, causticsStrength, rainWetness) {
       uWaterTime.value = timeSec;
       uSunDir.value.copy(sunDir);

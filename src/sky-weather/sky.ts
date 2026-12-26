@@ -16,10 +16,12 @@ import {
   normalize,
   positionWorld,
   pow,
+  saturation,
   sin,
   smoothstep,
   uniform,
   vec3,
+  vec4,
 } from 'three/tsl';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import { REFLECTION_LAYER } from '../config/types.ts';
@@ -27,6 +29,8 @@ import { DisposableRegistry } from '../core/lifecycle.ts';
 import type { WeatherId } from '../debug/camera-views.ts';
 import { createAerialPerspectiveFog, type AerialPerspectiveController } from './aerial-fog.ts';
 import { evaluateAtmosphereState, type AtmosphereLightingState } from './solar.ts';
+
+const ENV_SKY_SATURATION = float(0.42);
 
 /**
  * Physically based alpine sky, moon, starfield, dynamic PMREM environment IBL,
@@ -198,6 +202,11 @@ export class AtmosphereSystem {
     this.envSky.scale.setScalar(100);
     this.envSky.showSunDisc.value = 0;
     this.envSky.cloudCoverage.value = 0.0;
+    // The analytic sky is a pure Rayleigh blue. Real shade also receives light from haze, clouds and
+    // the sunlit ground, and the eye's white balance takes out most of the rest of the cast
+    const envSkyMaterial = this.envSky.material as THREE.NodeMaterial;
+    const envSkyColor = envSkyMaterial.colorNode as THREE.Node<'vec4'>;
+    envSkyMaterial.colorNode = vec4(saturation(envSkyColor.rgb, ENV_SKY_SATURATION), 1);
     this.envScene.add(this.envSky);
 
     const envGroundGeom = this.disposables.track(new THREE.SphereGeometry(50, 16, 12, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5));

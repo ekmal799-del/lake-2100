@@ -16,6 +16,7 @@ import {
   vec3,
   vertexIndex,
 } from 'three/tsl';
+import { CANOPY_LIGHT } from './canopy-light.ts';
 import { FOLIAGE_ALPHA_REF, IMPOSTOR } from './forest-format.ts';
 import { ditherNoise, FoliageNodeMaterial, worldToViewNormal } from './foliage-material.ts';
 import type { ImpostorBoundsTable, PlantInstanceTable } from './instance-table.ts';
@@ -127,7 +128,7 @@ export function createImpostorMaterial(o: ImpostorOptions): FoliageNodeMaterial 
     const above = varying(sky(vec3(0, 1, 0)));
     const below = varying(sky(vec3(0, -1, 0)));
     const y = worldNormal.y;
-    return mix(side, y.greaterThan(0).select(above, below), y.mul(y));
+    return mix(side, y.greaterThan(0).select(above, below), y.mul(y)).mul(mix(vec3(1), CANOPY_LIGHT, 0.3));
   };
   const solid = albedo.a.greaterThan(FOLIAGE_ALPHA_REF);
   material.maskNode = solid.and(noise.lessThan(vFade.x));

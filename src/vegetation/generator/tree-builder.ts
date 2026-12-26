@@ -132,7 +132,7 @@ function growConifer(spec: SpeciesSpec, ind: TreeIndividual, rng: () => number):
       const reach = ind.crownRadius * spec.outline(t) * (0.78 + rng() * 0.36) * (missing ? 0.35 : 1);
       if (missing && rng() < 0.4) continue;
       const yaw = yaw0 + (b / perWhorl) * 6.283 + (rng() - 0.5) * 0.5;
-      const tt = Math.min(0.985, t + (rng() - 0.5) * (0.7 / whorls));
+      const tt = Math.min(0.985, Math.max(0, t + (rng() - 0.5) * (0.7 / whorls)));
       const pitch = rad(spec.branchAngle[0] + (spec.branchAngle[1] - spec.branchAngle[0]) * Math.pow(tt, 1.25) + (rng() - 0.5) * 12);
       const from = stemAt(stem, ind.crownBase + (1 - ind.crownBase) * tt);
       const dir = polar(yaw, pitch);
@@ -357,6 +357,35 @@ function thin<T>(items: readonly T[], max: number): T[] {
   return Array.from({ length: max }, (_, i) => items[Math.floor(((i + 0.5) * items.length) / max)] as T);
 }
 
+/** Without needles the branches are the whole crown: two crossed strips each where tubes cost too much. */
+function writeBareBranches(out: PlantMeshWriter, spec: SpeciesSpec, branches: readonly Branch[]): void {
+  for (const b of branches) {
+    const base = at(b.path, 0);
+    const chord = add(at(b.path, 1), base, -1);
+    const dir = normalize(chord);
+    const lateral = normalize(cross([0, 1, 0], dir));
+    for (const up of [lateral, normalize(cross(dir, lateral))]) {
+      out.card(SPRAY, {
+        base,
+        dir,
+        up,
+        length: Math.hypot(...chord),
+        width: b.radius * 2,
+        droop: 0,
+        fold: 0,
+        layer: spec.barkLayer,
+        cell: [0, 0, 0.2, 1],
+        profile: [1, 0.3],
+        crownNormal: [0, 1, 0],
+        crownWeight: 0.4,
+        visibility: [0.6, 0.85],
+        phase: b.phase,
+        flex: [0, 0.6],
+      });
+    }
+  }
+}
+
 function writeLod(lod: number, out: PlantMeshWriter, spec: SpeciesSpec, ind: TreeIndividual, sk: Skeleton): void {
   const topology = TREE_LODS[lod] as PlantTopology;
   for (const stem of sk.stems) {
@@ -390,6 +419,7 @@ function writeLod(lod: number, out: PlantMeshWriter, spec: SpeciesSpec, ind: Tre
       flex: (t) => t * t * 0.8,
     });
   }
+  if (branchMax === 0 && spec.habit === 'snag') writeBareBranches(out, spec, sk.branches);
   const sprayMax = topology.groups[SPRAY]?.count ?? 0;
   // Boughs fill the crown at every level; the finer twigs that break up its surface are thinned first
   const boughs = thin(sk.boughs, sprayMax);

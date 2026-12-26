@@ -25,10 +25,9 @@ export const PERFORMANCE_CONFIG: GraphicsModeConfig = {
     reflectionGeometryDistance: 46,
     shadowGeometryDistances: [11, 34],
     deadwoodDistance: 55,
-    bladeDistance: 11,
+    bladeDistance: 15,
     plantDistance: 45,
-    bladeDensity: 5,
-    clumpDensity: 1.1,
+    undergrowth: 'sparse',
   },
   stressTargets: {
     mainTriangles: 1_140_000,

@@ -3,6 +3,7 @@ import { uniform } from 'three/tsl';
 import type { GraphicsModeConfig } from '../config/types.ts';
 import { REFLECTION_LAYER } from '../config/types.ts';
 import { DisposableRegistry } from '../core/lifecycle.ts';
+import { damp } from '../core/math.ts';
 import { WindField } from '../core/wind.ts';
 import type { WeatherId } from '../debug/camera-views.ts';
 import { buildStaticColliderBvh, CapsuleCollider } from '../player/collision.ts';
@@ -22,6 +23,9 @@ import {
   TerrainHeightfield,
 } from './terrain-height.ts';
 import { createTerrainMaterial } from './terrain-material.ts';
+
+/** Share by which the exposure rises under a closed canopy. */
+const SHADE_ADAPTATION = 0.35;
 
 export interface LakeWorldHandle {
   readonly scene: THREE.Scene;
@@ -155,7 +159,7 @@ export async function createLakeWorld(
   disposables.track(terrainMatBundle);
 
   const forest = disposables.track(
-    await Forest.load(renderer, baseUrl, forestLayout, heightfield, initialConfig.vegetation),
+    await Forest.load(renderer, baseUrl, forestLayout, canopyTexture, heightfield, initialConfig.vegetation),
   );
   scene.add(forest.group);
 
@@ -263,6 +267,7 @@ export async function createLakeWorld(
     colliderGeoms,
   );
   reflectionClipGroup.add(shoreRocks.group);
+  forest.addStones(shoreRocks.material, heightfield);
 
   for (const geometry of buildForestColliders(forestLayout, heightfield, 250)) {
     colliderGeoms.push(disposables.track(geometry));
@@ -276,6 +281,7 @@ export async function createLakeWorld(
   const tmpSunColor = new THREE.Color(0xfff4e2);
   let cachedCausticsStrength = 0.0;
   let cachedRainWetness = 0.0;
+  let shadeAdaptation = 0;
   let lastElapsedSec = 0.0;
   let lastWadeX = Number.NaN;
   let lastWadeZ = Number.NaN;
@@ -423,6 +429,10 @@ export async function createLakeWorld(
       lakeWater.updateSimulationUniforms(elapsedSec, prevTime, windState);
       if (!frozen) syncWaterOpticsToMaterials(elapsedSec);
       forest.update(camera, windState, elapsedSec, frozen);
+      // Eyes adapt to the dimmer light between the trees
+      const shade = forest.shadeAround(camera.position.x, camera.position.z);
+      shadeAdaptation = frozen ? shade : damp(shadeAdaptation, shade, 0.9, dtSec);
+      rend.toneMappingExposure = atmosphere.getState().exposure * (1 + SHADE_ADAPTATION * shadeAdaptation);
       atmosphere.nightDomeMesh.position.copy(camera.position);
     },
     dispose() {

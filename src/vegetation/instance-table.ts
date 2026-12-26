@@ -18,6 +18,7 @@ export interface PlantInstanceNodes {
   readonly hue: FloatNode;
   readonly health: FloatNode;
   readonly lodBias: FloatNode;
+  readonly rangeBias: FloatNode;
   readonly phase: FloatNode;
   readonly yaw: FloatNode;
   readonly lean: Vec2Node;
@@ -28,7 +29,7 @@ export interface PlantInstanceNodes {
 
 /**
  * Placement of every tree or log, on the CPU for culling and in GPU storage for the vertex stage.
- * Three vec4 per plant: position + scale, yaw + lean + variant, hue + health + detail bias.
+ * Three vec4 per plant: position + scale, yaw + lean + variant, hue + health + distance biases.
  */
 export class PlantInstanceTable {
   readonly count: number;
@@ -38,25 +39,38 @@ export class PlantInstanceTable {
   readonly reach: Float32Array;
   private readonly attribute: THREE.StorageBufferAttribute;
 
-  constructor(
+  constructor(count: number) {
+    this.count = count;
+    this.data = new Float32Array(count * STRIDE);
+    this.height = new Float32Array(count);
+    this.reach = new Float32Array(count);
+    this.attribute = new THREE.StorageBufferAttribute(this.data, 4);
+  }
+
+  static fromRecords(
     records: readonly PlantRecord[],
     groundAt: (x: number, z: number) => number,
     sizeOf: (variant: number) => { readonly height: number; readonly reach: number },
-    leanOf?: (r: PlantRecord) => readonly [number, number],
-  ) {
-    this.count = records.length;
-    this.data = new Float32Array(records.length * STRIDE);
-    this.height = new Float32Array(records.length);
-    this.reach = new Float32Array(records.length);
+    leanOf: (r: PlantRecord) => readonly [number, number] = (r) => [
+      Math.cos(r.leanYaw) * Math.sin(r.lean),
+      Math.sin(r.leanYaw) * Math.sin(r.lean),
+    ],
+  ): PlantInstanceTable {
+    const table = new PlantInstanceTable(records.length);
     records.forEach((r, i) => {
       const size = sizeOf(r.variant);
       const height = size.height * r.scale;
-      const lean = leanOf ? leanOf(r) : ([Math.cos(r.leanYaw) * Math.sin(r.lean), Math.sin(r.leanYaw) * Math.sin(r.lean)] as const);
-      this.height[i] = height;
-      this.reach[i] = size.reach * r.scale;
-      this.data.set([r.x, groundAt(r.x, r.z), r.z, r.scale, r.yaw, lean[0], lean[1], r.variant, r.hue, r.health, lodBias(height), 0], i * STRIDE);
+      const lean = leanOf(r);
+      table.set(i, [r.x, groundAt(r.x, r.z), r.z, r.scale, r.yaw, lean[0], lean[1], r.variant, r.hue, r.health, lodBias(height), 1], height, size.reach * r.scale);
     });
-    this.attribute = new THREE.StorageBufferAttribute(this.data, 4);
+    return table;
+  }
+
+  /** `values`: x, y, z, scale, yaw, leanX, leanZ, variant, hue, health, detail bias, range bias. */
+  set(i: number, values: readonly number[], height: number, reach: number): void {
+    this.data.set(values, i * STRIDE);
+    this.height[i] = height;
+    this.reach[i] = reach;
   }
 
   x(i: number): number {
@@ -70,6 +84,11 @@ export class PlantInstanceTable {
   }
   bias(i: number): number {
     return this.data[i * STRIDE + 10] as number;
+  }
+
+  /** Multiplies the distance at which the plant fades out altogether. */
+  rangeBias(i: number): number {
+    return this.data[i * STRIDE + 11] as number;
   }
 
   /** Vertex-stage access to the plant named by the draw list's `plantId`. */
@@ -94,6 +113,7 @@ export class PlantInstanceTable {
       hue: c.x,
       health: c.y,
       lodBias: c.z,
+      rangeBias: c.w,
       phase: c.x.mul(7.13).add(c.y.mul(3.71)).fract(),
       yaw: b.x,
       lean: vec2(lean.x, lean.y),

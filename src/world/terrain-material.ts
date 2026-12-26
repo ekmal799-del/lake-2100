@@ -30,6 +30,7 @@ import {
   buildHeightfieldShadowNode,
   type HeightfieldShadowConfig,
 } from '../render/heightfield-shadow.ts';
+import { CANOPY_LIGHT } from '../vegetation/canopy-light.ts';
 import { uTemporalLodBias } from '../render/texture-lod.ts';
 import { evalUnderwaterCaustics } from '../water/water-waves.ts';
 import { TERRAIN_HALF_SPAN, TERRAIN_WORLD_SPAN } from './terrain-height.ts';
@@ -215,6 +216,7 @@ export async function createTerrainMaterial(
   const pathMask = splat.b;
   const y = positionWorld.y;
   const slope = clamp(float(1.0).sub(macroN.y), 0.0, 1.0);
+  const canopy = canopyTexture ? texture(canopyTexture, worldUv).r : float(0.0);
   // Broad organic patches (heath, meadow, bare turf) from the scanned height channel at 47 m and
   // 165 m periods; the analytic waves alone read as a regular pattern on open hillsides
   const patchTex = texture(ormArr, rotUv(positionWorld.xz, 1 / 47, 0.13, 0.57))
@@ -273,12 +275,13 @@ export async function createTerrainMaterial(
   )
     .mul(smoothstep(0.18, 1.4, y))
     .mul(float(1.0).sub(smoothstep(0.26, 0.48, slope)))
-    .mul(0.95)
+    .mul(float(0.95).sub(canopy.mul(0.3)))
     .add(o1.b.mul(0.22));
 
   // 0: Pine-needle forest floor across rolling woodland slopes & benches
   const forestScore = float(0.54)
     .add(patchFine.mul(0.24))
+    .add(canopy.mul(0.34))
     .mul(smoothstep(0.15, 1.6, y))
     .mul(float(1.0).sub(smoothstep(0.24, 0.46, slope)))
     .add(o0.b.mul(0.2));
@@ -334,9 +337,10 @@ export async function createTerrainMaterial(
   const cavityAo = mix(float(0.4), float(1.0), splat.a);
   // Crowns overhead take away most of the sky; near the eye the sun patches come from the shadow maps,
   // beyond their range the same map stands in for the missing tree shadows
-  const canopy = canopyTexture ? texture(canopyTexture, worldUv).r : float(0.0);
   const canopyShade = float(1.0).sub(canopy.mul(mix(float(0.5), float(0.72), smoothstep(140.0, 300.0, camDist))));
   const totalAo = mix(float(0.6), float(1.0), microAo).mul(cavityAo).mul(canopyShade);
+  // What reaches the forest floor has passed through leaves: warmer and greener than open skylight
+  const canopyFilter = mix(vec3(1.0), CANOPY_LIGHT, canopy);
 
   // During PlanarReflectionPass (shadowMap.enabled = false), apply fast 5-step heightfield
   // mountain shadows to reflected slopes so the lake reflects sunlit vs shaded valleys accurately.
@@ -370,6 +374,7 @@ export async function createTerrainMaterial(
   const litAlbedo = baseAlbedo
     .mul(macroTint)
     .mul(vegetationTint)
+    .mul(canopyFilter)
     .mul(totalAo)
     .mul(wetDarken)
     .mul(submergeAlbedoFactor)

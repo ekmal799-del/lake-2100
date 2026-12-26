@@ -97,14 +97,14 @@ export class TreeSystem {
     );
     const groundAt = (x: number, z: number): number => ground.sampleHeight(x, z);
     this.trees = this.registry.track(
-      new PlantInstanceTable(layout.trees, groundAt, (v) => {
+      PlantInstanceTable.fromRecords(layout.trees, groundAt, (v) => {
         const b = bounds[v];
         return { height: (b?.centreY ?? 5) * 2 + 0.3, reach: b?.halfWidth ?? 3 };
       }),
     );
     // Fallen wood follows the ground under it instead of leaning
     this.deadwood = this.registry.track(
-      new PlantInstanceTable(
+      PlantInstanceTable.fromRecords(
         layout.deadwood,
         groundAt,
         (v) => ({ height: 1, reach: (DEADWOOD_VARIANTS[v]?.length ?? 1) / 2 }),

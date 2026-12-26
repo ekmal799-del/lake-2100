@@ -3,17 +3,22 @@ import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import layoutUrl from '../assets/forest/forest-layout.dat?url';
 import impostorAlbedoUrl from '../assets/forest/impostor-albedo.ktx2?url';
 import impostorNormalUrl from '../assets/forest/impostor-normal.ktx2?url';
+import plantAlbedoUrl from '../assets/forest/plant-albedo.ktx2?url';
 import treeAlbedoUrl from '../assets/forest/tree-albedo.ktx2?url';
 import treeDetailUrl from '../assets/forest/tree-detail.ktx2?url';
 import type { VegetationConfig } from '../config/types.ts';
 import { DisposableRegistry } from '../core/lifecycle.ts';
 import type { ReadonlyWindState } from '../core/wind.ts';
 import { decodeLayout, type ForestLayout } from './forest-format.ts';
+import { ForestStones } from './forest-stones.ts';
 import { buildDeadwood, DEADWOOD_LOGS, DEADWOOD_VARIANTS } from './generator/deadwood.ts';
 import { buildTreeLibrary } from './generator/tree-builder.ts';
 import { colliderRadius, INDIVIDUALS_PER_SPECIES, TREE_SPECIES } from './generator/tree-species.ts';
 import { PlantUniforms } from './plant-uniforms.ts';
 import { TreeSystem, type ShadowCascadeView } from './tree-system.ts';
+import { plantUnderstory } from './understory-layout.ts';
+import { UnderstorySystem } from './understory-system.ts';
+import { buildUnderstoryLibrary } from './generator/understory-builder.ts';
 
 export interface ForestGround {
   sampleHeight(x: number, z: number): number;
@@ -22,6 +27,9 @@ export interface ForestGround {
 
 const CANOPY_SIZE = 512;
 const CANOPY_HALF_SPAN = 420;
+/** Undergrowth is planted a little beyond the 230 m walking radius. */
+const UNDERGROWTH_RADIUS = 250;
+const UNDERGROWTH_DENSITY = { sparse: 1.7, full: 2.6 } as const;
 
 export async function loadForestLayout(): Promise<ForestLayout> {
   const response = await fetch(layoutUrl);
@@ -121,20 +129,30 @@ export function buildForestColliders(layout: ForestLayout, ground: ForestGround,
 export class Forest {
   readonly group: THREE.Group;
   readonly trees: TreeSystem;
+  readonly understory: UnderstorySystem;
   readonly uniforms: PlantUniforms;
   private readonly registry: DisposableRegistry;
+  private readonly canopy: THREE.DataTexture;
+  private readonly layout: ForestLayout;
+  private stones: ForestStones | null = null;
 
-  private constructor(registry: DisposableRegistry, uniforms: PlantUniforms, trees: TreeSystem) {
+  private constructor(registry: DisposableRegistry, uniforms: PlantUniforms, trees: TreeSystem, understory: UnderstorySystem, canopy: THREE.DataTexture, layout: ForestLayout) {
     this.registry = registry;
     this.uniforms = uniforms;
     this.trees = trees;
-    this.group = trees.group;
+    this.understory = understory;
+    this.canopy = canopy;
+    this.layout = layout;
+    this.group = new THREE.Group();
+    this.group.name = 'Lake2100 / Vegetation';
+    this.group.add(trees.group, understory.group);
   }
 
   static async load(
     renderer: THREE.WebGPURenderer,
     baseUrl: string,
     layout: ForestLayout,
+    canopy: THREE.DataTexture,
     ground: ForestGround,
     config: VegetationConfig,
   ): Promise<Forest> {
@@ -150,11 +168,12 @@ export class Forest {
       tex.needsUpdate = true;
       return tex;
     };
-    const [albedo, detail, farAlbedo, farNormal] = await Promise.all([
+    const [albedo, detail, farAlbedo, farNormal, plantAlbedo] = await Promise.all([
       load(treeAlbedoUrl, true, true),
       load(treeDetailUrl, false, true),
       load(impostorAlbedoUrl, true, false),
       load(impostorNormalUrl, false, false),
+      load(plantAlbedoUrl, true, false),
     ]);
     loader.dispose();
     const uniforms = new PlantUniforms();
@@ -169,16 +188,50 @@ export class Forest {
         config,
       ),
     );
-    return new Forest(registry, uniforms, trees);
+    const canopyMap = { data: canopy.image.data as Uint8Array, size: CANOPY_SIZE, halfSpan: CANOPY_HALF_SPAN };
+    const understory = registry.track(
+      new UnderstorySystem(
+        {
+          library: buildUnderstoryLibrary(),
+          albedo: plantAlbedo,
+          canopy: { texture: canopy, halfSpan: CANOPY_HALF_SPAN },
+          uniforms,
+          ...plantUnderstory(layout, canopyMap, ground, UNDERGROWTH_DENSITY, UNDERGROWTH_RADIUS),
+        },
+        config,
+        UNDERGROWTH_RADIUS + 6,
+      ),
+    );
+    return new Forest(registry, uniforms, trees, understory, canopy, layout);
+  }
+
+  /** Loose stones share the shore boulders' granite material. */
+  addStones(material: THREE.Material, ground: ForestGround): void {
+    this.stones = this.registry.track(new ForestStones(this.layout, ground, material, 0.05, UNDERGROWTH_RADIUS));
+    this.group.add(this.stones.mesh);
+  }
+
+  /** Mean crown cover 0..1 in the few metres around a position. */
+  shadeAround(x: number, z: number): number {
+    const data = this.canopy.image.data as Uint8Array;
+    const scale = CANOPY_SIZE / (CANOPY_HALF_SPAN * 2);
+    const cx = Math.round((x + CANOPY_HALF_SPAN) * scale);
+    const cz = Math.round((z + CANOPY_HALF_SPAN) * scale);
+    let sum = 0;
+    for (let j = -4; j <= 4; j += 2) for (let i = -4; i <= 4; i += 2) sum += data[(cz + j) * CANOPY_SIZE + cx + i] ?? 0;
+    return sum / (25 * 255);
   }
 
   setConfig(config: VegetationConfig): void {
     this.trees.setConfig(config);
+    this.understory.setConfig(config);
   }
 
   update(camera: THREE.Camera, wind: ReadonlyWindState, timeSec: number, frozen: boolean): void {
     this.uniforms.update(camera, wind, timeSec, frozen);
     this.trees.update(camera);
+    this.understory.update(camera);
+    this.stones?.update(camera.position);
   }
 
   /**
@@ -187,9 +240,11 @@ export class Forest {
    */
   warmUp(camera: THREE.Camera, wind: ReadonlyWindState, render: () => void): void {
     this.trees.setWarmUp(true);
+    this.understory.setWarmUp(true);
     this.update(camera, wind, 0, true);
     render();
     this.trees.setWarmUp(false);
+    this.understory.setWarmUp(false);
     this.update(camera, wind, 0, true);
   }
 

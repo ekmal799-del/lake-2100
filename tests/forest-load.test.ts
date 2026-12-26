@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
 import * as THREE from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
 import type { GraphicsModeConfig } from '../src/config/types.ts';
@@ -7,22 +5,26 @@ import { PERFORMANCE_CONFIG } from '../src/config/performance.ts';
 import { QUALITY_CONFIG } from '../src/config/quality.ts';
 import { FIXED_CAMERA_VIEWS } from '../src/debug/camera-views.ts';
 import { CachedCSMShadowNode } from '../src/render/shadows.ts';
-import { decodeLayout } from '../src/vegetation/forest-format.ts';
 import { buildDeadwood } from '../src/vegetation/generator/deadwood.ts';
 import { buildTreeLibrary } from '../src/vegetation/generator/tree-builder.ts';
+import { createCanopyTexture } from '../src/vegetation/forest.ts';
+import { buildUnderstoryLibrary } from '../src/vegetation/generator/understory-builder.ts';
 import { PlantUniforms } from '../src/vegetation/plant-uniforms.ts';
 import { TreeSystem } from '../src/vegetation/tree-system.ts';
-import { TerrainHeightfield } from '../src/world/terrain-height.ts';
+import { plantUnderstory } from '../src/vegetation/understory-layout.ts';
+import { UnderstorySystem } from '../src/vegetation/understory-system.ts';
+import { ground, layout } from './forest-assets.ts';
 
-const read = (path: string): ArrayBuffer => {
-  const f = readFileSync(new URL(path, import.meta.url));
-  const b = path.endsWith('.dat') ? gunzipSync(f) : f;
-  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
-};
-const ground = TerrainHeightfield.decode(read('../src/assets/terrain/heightfield.bin'));
-const layout = decodeLayout(read('../src/assets/forest/forest-layout.dat'));
 const tex = new THREE.Texture();
 const uniforms = new PlantUniforms();
+const canopyTexture = createCanopyTexture(layout);
+const planted = plantUnderstory(
+  layout,
+  { data: canopyTexture.image.data as Uint8Array, size: canopyTexture.image.width, halfSpan: 420 },
+  ground,
+  { sparse: 1.7, full: 2.6 },
+  250,
+);
 const trees = new TreeSystem(
   layout,
   buildTreeLibrary(),
@@ -39,6 +41,12 @@ interface Pose {
   readonly lookAt: readonly [number, number, number];
   readonly fov: number;
 }
+
+const understory = new UnderstorySystem(
+  { library: buildUnderstoryLibrary(), albedo: tex, canopy: { texture: tex, halfSpan: 420 }, uniforms, ...planted },
+  PERFORMANCE_CONFIG.vegetation,
+  256,
+);
 
 /** Eye-level poses all over the walkable forest, four directions each. */
 function forestPoses(): Pose[] {
@@ -58,13 +66,14 @@ function forestPoses(): Pose[] {
   return poses;
 }
 
-function measure(mode: GraphicsModeConfig, pose: Pose): { main: number; reflection: number; shadow: number; instances: number[] } {
+function measure(mode: GraphicsModeConfig, pose: Pose): { main: number; reflection: number; shadow: number; ground: number; instances: number[] } {
   const camera = new THREE.PerspectiveCamera(pose.fov, 3392 / 2400, 0.1, 8000);
   camera.position.set(...pose.position);
   camera.lookAt(...pose.lookAt);
   camera.updateMatrixWorld();
   uniforms.viewPos.value.copy(camera.position);
   trees.update(camera);
+  understory.update(camera);
   const scene = new THREE.Scene();
   const sun = new THREE.DirectionalLight();
   sun.position.set(120, 90, -70);
@@ -74,27 +83,29 @@ function measure(mode: GraphicsModeConfig, pose: Pose): { main: number; reflecti
   csm.onCascadeRefresh = (cascade, light, cam) => trees.updateShadowCascade(cascade, { light, camera: cam });
   csm.updateBefore({} as THREE.NodeFrame);
   const load = trees.load();
-  return { main: load.main, reflection: load.reflection, shadow: load.shadow.reduce((a, b) => a + b, 0), instances: load.instances };
+  return { main: load.main, reflection: load.reflection, shadow: load.shadow.reduce((a, b) => a + b, 0), ground: understory.load().main, instances: [...load.instances, ...understory.load().instances] };
 }
 
 describe('Forest geometry stays inside the Section 9 budgets', () => {
   // Tree share of the main, reflection and shadow triangle budgets in docs/RENDER-BUDGET.md
-  const budgets = { performance: [500e3, 90e3, 200e3], quality: [1000e3, 180e3, 560e3] } as const;
+  const budgets = { performance: [500e3, 90e3, 200e3, 200e3], quality: [1000e3, 180e3, 560e3, 480e3] } as const;
   for (const mode of [PERFORMANCE_CONFIG, QUALITY_CONFIG]) {
     it(`${mode.id}: fixed views and the densest forest`, () => {
       trees.setConfig(mode.vegetation);
+      understory.setConfig(mode.vegetation);
       const fixed = FIXED_CAMERA_VIEWS.map((v) => ({ name: `view ${v.id}`, position: v.position, lookAt: v.lookAt, fov: v.fov }));
       const rows = [...fixed, ...forestPoses()].map((pose) => ({ pose: pose.name, ...measure(mode, pose) }));
       if (process.env.FOREST_LOAD_REPORT) {
         const line = (r: (typeof rows)[number]): string =>
-          `${r.pose}: main ${(r.main / 1e3).toFixed(0)}k [${r.instances.join(' ')}] reflection ${(r.reflection / 1e3).toFixed(0)}k shadow ${(r.shadow / 1e3).toFixed(0)}k`;
-        const top = [...rows].sort((a, b) => b.main - a.main).slice(0, 4);
+          `${r.pose}: main ${(r.main / 1e3).toFixed(0)}k [${r.instances.join(' ')}] reflection ${(r.reflection / 1e3).toFixed(0)}k shadow ${(r.shadow / 1e3).toFixed(0)}k undergrowth ${(r.ground / 1e3).toFixed(0)}k`;
+        const top = [...rows].sort((a, b) => b.main + b.ground - a.main - a.ground).slice(0, 4);
         process.stdout.write(`${mode.id}\n${[...rows.slice(0, 10), ...top].map(line).join('\n')}\n`);
       }
-      const [main, reflection, shadow] = budgets[mode.id];
+      const [main, reflection, shadow, undergrowth] = budgets[mode.id];
       expect(Math.max(...rows.map((r) => r.main))).toBeLessThan(main);
       expect(Math.max(...rows.map((r) => r.reflection))).toBeLessThan(reflection);
       expect(Math.max(...rows.map((r) => r.shadow))).toBeLessThan(shadow);
+      expect(Math.max(...rows.map((r) => r.ground))).toBeLessThan(undergrowth);
     });
   }
 });

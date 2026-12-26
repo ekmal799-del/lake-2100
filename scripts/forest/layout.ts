@@ -154,22 +154,51 @@ class Buckets {
 const trees: PlantRecord[] = [];
 const taken = new Buckets();
 
+/** Neighbours grown from the same individual, by cell of SIBLING_RANGE metres. */
+const siblings = new Map<string, PlantRecord[]>();
+const SIBLING_RANGE = 14;
+
+/** A turn that no nearby copy of the same individual and size already shows. */
+function distinctYaw(x: number, z: number, variant: number, scale: number): number {
+  const near: PlantRecord[] = [];
+  const i = Math.floor(x / SIBLING_RANGE);
+  const j = Math.floor(z / SIBLING_RANGE);
+  for (let a = i - 1; a <= i + 1; a += 1)
+    for (let b = j - 1; b <= j + 1; b += 1)
+      for (const o of siblings.get(`${variant},${a},${b}`) ?? [])
+        if (Math.hypot(o.x - x, o.z - z) < SIBLING_RANGE && Math.abs(o.scale / scale - 1) < 0.1) near.push(o);
+  let best = 0;
+  let bestTurn = -1;
+  for (let k = 0; k < 10; k += 1) {
+    const yaw = rng() * Math.PI * 2;
+    const turn = near.reduce((m, o) => Math.min(m, Math.abs(((o.yaw - yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI)), Math.PI);
+    if (turn > bestTurn) [best, bestTurn] = [yaw, turn];
+    if (turn > 0.8) break;
+  }
+  return best;
+}
+
 function plant(x: number, z: number, variant: number, scale: number, flags = 0): void {
   const slope = slopeDeg(x, z, 3);
   const downhill = Math.atan2(-(heightAt(x, z + 3) - heightAt(x, z - 3)), -(heightAt(x + 3, z) - heightAt(x - 3, z)));
   const steep = slope > 18;
-  trees.push({
+  const record: PlantRecord = {
     x,
     z,
     variant,
     scale,
-    yaw: rng() * Math.PI * 2,
+    yaw: distinctYaw(x, z, variant, scale),
     leanYaw: steep ? downhill + (rng() - 0.5) * 1.4 : rng() * Math.PI * 2,
     lean: Math.min(0.15, Math.pow(rng(), 2.2) * 0.075 + (steep ? 0.02 : 0)),
     hue: rng(),
     health: Math.min(1, 0.45 + 0.55 * Math.pow(rng(), 0.5)),
     flags,
-  });
+  };
+  trees.push(record);
+  const key = `${variant},${Math.floor(x / SIBLING_RANGE)},${Math.floor(z / SIBLING_RANGE)}`;
+  const list = siblings.get(key);
+  if (list) list.push(record);
+  else siblings.set(key, [record]);
 }
 
 // 1. Thickets first: they close every way out of the 230 m walking area that slope leaves open

@@ -24,9 +24,8 @@ export interface VegetationConfig {
   /** Undergrowth: single blades and leaves up to here, clumps up to `plantDistance`. */
   readonly bladeDistance: number;
   readonly plantDistance: number;
-  /** Plants per square metre of the richest ground. */
-  readonly bladeDensity: number;
-  readonly clumpDensity: number;
+  /** 'sparse' draws the first share of the planted undergrowth, 'full' all of it. */
+  readonly undergrowth: 'sparse' | 'full';
 }
 
 export interface GraphicsModeConfig {
