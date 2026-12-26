@@ -26,6 +26,7 @@ import {
 } from 'three/tsl';
 import type { pass } from 'three/tsl';
 import { WORLD_CONSTANTS } from '../config/types.ts';
+import type { ReadonlyWindState } from '../core/wind.ts';
 import type { AtmosphereLightingState } from '../sky-weather/solar.ts';
 import { TERRAIN_HALF_SPAN, TERRAIN_WORLD_SPAN } from '../world/terrain-height.ts';
 import { evalLakeWaveNormal } from './water-waves.ts';
@@ -45,6 +46,7 @@ export interface ReflectedSunPassHandle {
   ): THREE.Node<'vec4'>;
   syncCamera(camera: THREE.PerspectiveCamera): void;
   setTimeSec(elapsedSec: number): void;
+  setWindState(wind: ReadonlyWindState): void;
   applyAtmosphere(state: AtmosphereLightingState): void;
   setEnabled(enabled: boolean): void;
 }
@@ -60,7 +62,7 @@ export interface ReflectedSunPassHandle {
  *   2) Exact linear-meter world-Y foreground test from reversed-Z scenePassDepth using
  *      depth-texel-center rays (blocks boardwalk, dry shore, hills, rocks, trees, & building)
  * - Evaluates the exact shared 5-octave alpine lake wave normal (water-waves.ts) using real
- *   water depth from the heightfield so shore wave calming matches the lake surface identically
+ *   water depth from the heightfield & shared WindField so shore/breeze wave motion matches
  * - Uses 3x3 Gaussian-weighted PCF sky-visibility on reflectionDepthTexture (reversed depth:
  *   sky === 0.0, hero hills / 4 km ridges / towers / trees > 2e-6) for soft mountain occlusion
  */
@@ -71,6 +73,8 @@ export function createReflectedSunPass(): ReflectedSunPassHandle {
   const uCamUp = uniform(new THREE.Vector3(0, 1, 0));
   const uCamNearFar = uniform(new THREE.Vector2(0.08, 5000.0));
   const uWaterTime = uniform(0.0);
+  const uWindAdvect = uniform(new THREE.Vector2(0.0, 0.0));
+  const uWindStrength = uniform(0.36);
   const uSunDir = uniform(new THREE.Vector3(0.6, 0.35, -0.7));
   const uSunColor = uniform(new THREE.Color(0xfff4e2));
   const uSunStrength = uniform(1.0);
@@ -163,8 +167,14 @@ export function createReflectedSunPass(): ReflectedSunPassHandle {
                     );
 
                     If(fgVisible.greaterThan(0.005), () => {
-                      // 3. Shared 5-octave alpine capillary wave normal with real heightfield depth
-                      const wave = evalLakeWaveNormal(hitPos.xz, uWaterTime, waterDepthM);
+                      // 3. Shared 5-octave alpine capillary wave normal with real heightfield depth & wind
+                      const wave = evalLakeWaveNormal(
+                        hitPos.xz,
+                        uWaterTime,
+                        waterDepthM,
+                        uWindAdvect,
+                        uWindStrength,
+                      );
                       const discNormal = normalize(
                         vec3(wave.nx.mul(0.75), float(1.0), wave.nz.mul(0.75)),
                       );
@@ -274,6 +284,11 @@ export function createReflectedSunPass(): ReflectedSunPassHandle {
 
     setTimeSec(elapsedSec: number): void {
       uWaterTime.value = elapsedSec;
+    },
+
+    setWindState(wind: ReadonlyWindState): void {
+      uWindAdvect.value.set(wind.advectX, wind.advectZ);
+      uWindStrength.value = wind.strength;
     },
 
     applyAtmosphere(state: AtmosphereLightingState): void {

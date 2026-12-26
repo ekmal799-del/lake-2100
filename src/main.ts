@@ -21,7 +21,7 @@ import { LakeHud } from './ui/hud.ts';
 import { formatClockHours, type TimeSpeedMode } from './ui/time-controls.ts';
 import { registerQaDebugApi } from './debug/qa-api.ts';
 
-const APP_VERSION = '0.2.0-phase2';
+const APP_VERSION = '0.3.0-phase3';
 const getModeConfig = (mode: GraphicsModeId): GraphicsModeConfig => (mode === 'quality' ? QUALITY_CONFIG : PERFORMANCE_CONFIG);
 
 async function bootstrap(): Promise<void> {
@@ -129,18 +129,13 @@ async function bootstrap(): Promise<void> {
     currentSceneKind = sceneKind;
     currentConfig = getModeConfig(mode);
 
-    if (outputScale !== undefined) {
-      renderEngine.setOutputScale(outputScale);
-    }
+    if (outputScale !== undefined) renderEngine.setOutputScale(outputScale);
 
     pacer.setMode(mode);
     const startScale = drs.applyMode(currentConfig);
 
     if (sceneKind === 'synthetic-stress') {
-      if (stressScene) {
-        stressScene.dispose();
-        stressScene = null;
-      }
+      stressScene?.dispose();
       stressScene = createSyntheticStressScene(
         currentConfig,
         renderEngine.getReflectionTexture(),
@@ -155,10 +150,8 @@ async function bootstrap(): Promise<void> {
       renderEngine.resetProfilerStats();
       await renderEngine.compileActiveScene();
     } else {
-      if (stressScene) {
-        stressScene.dispose();
-        stressScene = null;
-      }
+      stressScene?.dispose();
+      stressScene = null;
       lakeWorld.rebuildForMode(currentConfig, renderEngine.renderer);
       activeShadowTelemetry = lakeWorld.shadowNode;
       activeClipGroup = lakeWorld.reflectionClipGroup;
@@ -174,11 +167,8 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  if (activeViewId !== null) {
-    applyFixedViewIfRequested();
-  } else {
-    walker.applyToCamera(camera, 0);
-  }
+  if (activeViewId !== null) applyFixedViewIfRequested();
+  else walker.applyToCamera(camera, 0);
 
   await activateSceneAndMode(currentSceneKind, currentMode, urlParams.outputScale);
   applyAtmosphere(true);
@@ -381,6 +371,7 @@ async function bootstrap(): Promise<void> {
       if (activeViewId !== null && activeViewId >= 1) applyFixedViewIfRequested();
       const tSec = clock.getElapsedSec();
       renderEngine.reflectedSunPass.setTimeSec(tSec);
+      renderEngine.reflectedSunPass.setWindState(lakeWorld.wind.getState());
       if (stressScene) stressScene.update(tSec, true);
       else lakeWorld.update(tSec, true, camera, renderEngine.renderer);
     },
@@ -421,15 +412,14 @@ async function bootstrap(): Promise<void> {
     }
 
     const elapsedSec = clock.getElapsedSec();
-    if (!clock.isFrozen()) renderEngine.reflectedSunPass.setTimeSec(elapsedSec);
-
+    const dtSec = presentDeltaMs / 1000;
     const benchActive = benchRunner.isRunning();
     if (benchActive) {
       benchRunner.updateCamera(camera, nowMs);
     } else if (activeViewId !== null) {
       if (activeViewId >= 1) applyFixedViewIfRequested();
     } else {
-      const inputSnap = input.sample(presentDeltaMs / 1000);
+      const inputSnap = input.sample(dtSec);
       if (inputSnap.lookDeltaYaw !== 0 || inputSnap.lookDeltaPitch !== 0) {
         walker.applyLookDelta(inputSnap.lookDeltaYaw, inputSnap.lookDeltaPitch);
       }
@@ -438,7 +428,11 @@ async function bootstrap(): Promise<void> {
     }
     const sceneFrozen = benchActive ? false : clock.isFrozen();
     if (stressScene) stressScene.update(elapsedSec, sceneFrozen);
-    else lakeWorld.update(elapsedSec, sceneFrozen, camera, renderEngine.renderer);
+    else lakeWorld.update(elapsedSec, sceneFrozen, camera, renderEngine.renderer, dtSec);
+    if (!sceneFrozen) {
+      renderEngine.reflectedSunPass.setTimeSec(elapsedSec);
+      renderEngine.reflectedSunPass.setWindState(lakeWorld.wind.getState());
+    }
 
     renderEngine.renderFrame(true, activeShadowTelemetry, activeClipGroup, (gpuTotalMs) => {
       const newScale = drs.recordSample(gpuTotalMs, performance.now());

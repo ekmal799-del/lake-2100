@@ -37,6 +37,8 @@ export interface QaDebugApi {
   ) => void;
   readonly setTaauBypass: (bypass: boolean) => void;
   readonly setReflectionSunDisc: (visible: boolean) => void;
+  readonly emitWaterWake: (worldX: number, worldZ: number, radiusM?: number, strength?: number) => void;
+  readonly prewarmRipples: (steps?: number) => void;
   readonly renderFramesAsync: (count: number) => Promise<void>;
   readonly runModeSwitchLeakTest: (iterations: number) => Promise<{
     beforeTextures: number;
@@ -128,6 +130,15 @@ export function registerQaDebugApi(deps: QaApiDeps): void {
     },
     setTaauBypass: (bypass) => renderEngine.setTaauBypass(bypass),
     setReflectionSunDisc: (visible) => deps.onSetReflectionSunDisc(visible),
+    emitWaterWake: (x, z, r = 0.65, s = 0.16) => deps.lakeWorld.rippleSim.emitWake(x, z, r, s),
+    prewarmRipples: (steps = 30) => {
+      deps.lakeWorld.rippleSim.prewarm(
+        renderEngine.renderer,
+        deps.camera.position,
+        deps.lakeWorld.wind.getState().rainIntensity,
+        steps,
+      );
+    },
     renderFramesAsync: async (count: number) => {
       const n = Math.max(1, Math.min(24, Math.round(count)));
       for (let i = 0; i < n; i += 1) {

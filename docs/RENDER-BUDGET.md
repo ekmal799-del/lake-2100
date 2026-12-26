@@ -81,38 +81,39 @@ Verified in `three@0.188.0`: `RGBFormat + UnsignedInt101111Type` maps to `GPUTex
 | Scene depth (reversed-Z) | `depth32float` (`4 B`) | `1696×1200` = `8.14 MB` | `2035×1440` = `11.72 MB` | `2205×1560` = `13.76 MB` | `2714×1920` = `20.84 MB` |
 | Previous depth (`Reprojection`) | `depth32float` (`4 B`) | `1696×1200` = `8.14 MB` | `2035×1440` = `11.72 MB` | `2205×1560` = `13.76 MB` | `2714×1920` = `20.84 MB` |
 | Pre-water opaque scene copy | `rg11b10ufloat` (`4 B`) | `1696×1200` = `8.14 MB` | `2035×1440` = `11.72 MB` | `2205×1560` = `13.76 MB` | `2714×1920` = `20.84 MB` |
+| Pre-water opaque depth copy | `depth32float` (`4 B`) | `1696×1200` = `8.14 MB` | `2035×1440` = `11.72 MB` | `2205×1560` = `13.76 MB` | `2714×1920` = `20.84 MB` |
 | Planar reflection (color + depth) | `rg11b10ufloat` + `D32F` (`8 B`) | `763×540` = `3.30 MB` | `916×648` = `4.75 MB` | `1279×905` = `9.26 MB` | `1574×1114` = `14.03 MB` |
 | CSM shadow cascades | `depth32float` (`4 B`) | `3×1024²` = `12.58 MB` | `3×1024²` = `12.58 MB` | `2048²+1536²+2×1024²` = `34.60 MB` | `2048²+1536²+2×1024²` = `34.60 MB` |
 | Terrain heightfield shadow map | `r16float` (`2 B`) | `512²` = `0.52 MB` | `512²` = `0.52 MB` | `512²` = `0.52 MB` | `512²` = `0.52 MB` |
 | Half-res GTAO (2× ping-pong) | `r8unorm` (`2 × 1 B`) | — (`0.00 MB`) | — (`0.00 MB`) | `1102×780` = `1.72 MB` | `1357×960` = `2.61 MB` |
-| Ripple ping-pong (2×) | `rg16float` (`2 × 4 B`) | `256²` = `0.52 MB` | `256²` = `0.52 MB` | `512²` = `2.10 MB` | `512²` = `2.10 MB` |
+| Ripple compute ping-pong (2×) | `rgba16float` (`2 × 8 B`) | `256²` = `1.05 MB` | `256²` = `1.05 MB` | `512²` = `4.19 MB` | `512²` = `4.19 MB` |
 | PMREM sky cubemap (+mips) | `rgba16float` (`8 B`) | `256²×6×1.33` = `4.19 MB` | `256²×6×1.33` = `4.19 MB` | `256²×6×1.33` = `4.19 MB` | `256²×6×1.33` = `4.19 MB` |
 | TAAU history + resolve (2×) | `rg11b10ufloat` (`2 × 4 B`) | `3392×2400` = `65.13 MB` | `3392×2400` = `65.13 MB` | `3392×2400` = `65.13 MB` | `3392×2400` = `65.13 MB` |
-| **Subtotal (RTs, excl. swapchain)** | | **126.95 MB** | **146.31 MB** | **186.31 MB** | **227.40 MB** |
+| **Subtotal (RTs, excl. swapchain)** | | **135.62 MB** | **158.56 MB** | **202.16 MB** | **250.33 MB** |
 | Swapchain (triple-buffered) | `bgra8unorm` (`3 × 4 B`) | `3392×2400` = `97.69 MB` | `3392×2400` = `97.69 MB` | `3392×2400` = `97.69 MB` | `3392×2400` = `97.69 MB` |
-| **TOTAL RTs + SWAPCHAIN** | | **224.64 MB** (`214.2 MiB`) | **244.00 MB** (`232.7 MiB`) | **284.00 MB** (`270.8 MiB`) | **325.09 MB** (`310.0 MiB`) |
+| **TOTAL RTs + SWAPCHAIN** | | **233.31 MB** (`222.5 MiB`) | **256.25 MB** (`244.4 MiB`) | **299.85 MB** (`286.0 MiB`) | **348.02 MB** (`331.9 MiB`) |
 
-*(Comparison — unoptimized `RGBA16F` @ native `3392×2400`: Perf Start `207.53 MB` / `+swap 305.22 MB`; Perf Max `233.91 MB` / `+swap 331.60 MB`; Qual Start `279.50 MB` / `+swap 377.19 MB`; Qual Max `335.29 MB` / `+swap 432.98 MB`.)*
+*(Comparison — unoptimized `RGBA16F` @ native `3392×2400`: Perf Start `216.20 MB` / `+swap 313.89 MB`; Perf Max `246.16 MB` / `+swap 343.85 MB`; Qual Start `295.35 MB` / `+swap 393.04 MB`; Qual Max `358.22 MB` / `+swap 455.91 MB`.)*
 
 ### 4.3 Trade-Off Comparison (Presented Before Any Visible Quality Reduction)
 
 | Option | HDR Format | Output Resolution | Qual Max (`0.80×`) RT + Swapchain | ASTC Textures Budget | Other GPU Budgets (Geo+Compute+Driver) | **Peak Total VRAM (Qual Max)** | Trade-Off Summary |
 |---|---|---|---:|---:|---:|---:|---|
-| **Baseline (Rejected)** | `rgba16float` (`8 B`) | Native `3392×2400` (`1.0×`) | `432.98 MB` | `380 MB` | `275 MB` | **`1,088.0 MB` (FAILS)** | Exceeds `900 MB` cap by `188 MB`. |
-| **Option A (Selected Primary)** | `rg11b10ufloat` (`4 B`) | **Native `3392×2400` (`1.0×`)** | **`325.09 MB`** | **`295 MB`** | **`238 MB`** | **`858.1 MB` (PASSES, 41.9 MB margin)** | **Zero resolution loss.** Requires `rg11b10ufloat-renderable` (checked on Pad 3 in Phase 1). Subtle dark-sky 10-bit blue quantization mitigated by `RenderPipeline` dithering. Texture budget trimmed cleanly from `380 → 295 MB` by using ASTC 6×6 (3.56 bpp) for albedo/ORM/terrain and reserving ASTC 4×4 (8 bpp) for hero 50 cm normals & architecture. |
-| **Option B (Optional Perf/Thermal Saver)** | `rg11b10ufloat` (`4 B`) | Capped `2544×1800` (`0.75×`) | `253.85 MB` | `295–365 MB` | `238 MB` | `786.9 MB` (PASSES, 113 MB margin) | Saves `71.2 MB` VRAM and `44%` TAAU resolve fill-rate (`4.58 Mpx` vs `8.14 Mpx`), but reduces screen PPI from `308` to `231`. **Will NOT be enabled silently** — Phase 1 benchmark measures both `1.0×` and `0.75×` on Pad 3 first for user approval. |
-| **Option C (Fallback if `rg11b10ufloat` unsupported)** | `rgba16float` (`8 B`) | Capped `2544×1800` (`0.75×`) | `337.38 MB` | `295 MB` | `238 MB` | `870.4 MB` (PASSES, 29.6 MB margin) | Preserves full `RGBA16F` HDR precision if Adreno/Chrome lacks `rg11b10ufloat-renderable`, trading native output scale (`0.75×`) to remain under `900 MB`. |
+| **Baseline (Rejected)** | `rgba16float` (`8 B`) | Native `3392×2400` (`1.0×`) | `455.91 MB` | `380 MB` | `275 MB` | **`1,110.9 MB` (FAILS)** | Exceeds `900 MB` cap by `211 MB`. |
+| **Option A (Selected Primary)** | `rg11b10ufloat` (`4 B`) | **Native `3392×2400` (`1.0×`)** | **`348.02 MB`** | **`295 MB`** | **`238 MB`** | **`881.0 MB` (PASSES, 19.0 MB margin)** | **Zero resolution loss.** Requires `rg11b10ufloat-renderable` (verified on Pad 3). Subtle dark-sky 10-bit blue quantization mitigated by `RenderPipeline` dithering. Texture budget trimmed cleanly from `380 → 295 MB` by using ASTC 6×6 (3.56 bpp) for albedo/ORM/terrain and reserving ASTC 4×4 (8 bpp) for hero 50 cm normals & architecture. |
+| **Option B (Optional Perf/Thermal Saver)** | `rg11b10ufloat` (`4 B`) | Capped `2544×1800` (`0.75×`) | `276.78 MB` | `295–365 MB` | `238 MB` | `809.8 MB` (PASSES, 90.2 MB margin) | Saves `71.2 MB` VRAM and `44%` TAAU resolve fill-rate (`4.58 Mpx` vs `8.14 Mpx`), but reduces screen PPI from `308` to `231`. |
+| **Option C (Fallback if `rg11b10ufloat` unsupported)** | `rgba16float` (`8 B`) | Capped `2544×1800` (`0.75×`) | `360.31 MB` | `295 MB` | `238 MB` | `893.3 MB` (PASSES, 6.7 MB margin) | Preserves full `RGBA16F` HDR precision if Adreno/Chrome lacks `rg11b10ufloat-renderable`, trading native output scale (`0.75×`) to remain under `900 MB`. |
 
 ### 4.4 Full Rebalanced Peak GPU Memory Table (Option A, Quality Max `0.80×`)
 
 | Category | Budget (MB) | Details |
 |---|---:|---|
-| Render Targets + Triple-Buffered Swapchain | `325.1` | Itemized in §4.2 above (`227.4 MB` RTs + `97.7 MB` swapchain at Qual Max `0.80×`; `284.0 MB` at Qual Start `0.65×`; `244.0 MB` at Perf Max `0.60×`) |
+| Render Targets + Triple-Buffered Swapchain | `348.0` | Itemized in §4.2 above (`250.3 MB` RTs incl. Phase 3 pre-water depth copy & `RGBA16Float` ripple sim + `97.7 MB` swapchain at Qual Max `0.80×`; `299.9 MB` at Qual Start `0.65×`; `256.3 MB` at Perf Max `0.60×`) |
 | KTX2 → ASTC Compressed Textures | `295.0` | ASTC 4×4 (8 bpp) strictly for hero interior/architecture normal maps (`~95 MB`) + ASTC 6×6 (3.56 bpp) for terrain, foliage, albedo/ORM, impostor atlases, and interior sky-visibility maps (`~200 MB`) with full mipmaps. Aligns naturally with the `≤130 MB` compressed download ceiling. |
 | Static & Instanced Geometry Buffers (VBO/IBO) | `125.0` | Terrain chunks, main building exterior + interior detail, 5+ species × 4+ tree variants (LOD0/1/2), undergrowth meshes, 6 dwellings, robots (CPU-side BVH excluded from VRAM) |
 | GPU Compute & Instance Transform Buffers | `38.0` | Instance matrices, previous-frame wind/instance buffers, culling indirect buffers, rain particle buffers |
 | WebGPU Pipeline / Driver / Staging Overhead | `75.0` | Compiled shader pipelines, uniform ring buffers, texture upload staging |
-| **TOTAL PEAK GPU MEMORY (Qual Max `0.80×`)** | **858.1 MB** | **41.9 MB safety buffer below the 900 MB ceiling** (`817.0 MB` Qual Start, `777.0 MB` Perf Max) |
+| **TOTAL PEAK GPU MEMORY (Qual Max `0.80×`)** | **881.0 MB** | **19.0 MB safety buffer below the 900 MB ceiling** (`832.9 MB` Qual Start, `789.3 MB` Perf Max) |
 
 ---
 

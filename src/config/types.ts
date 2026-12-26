@@ -29,6 +29,8 @@ export interface GraphicsModeConfig {
   readonly csmMaxFar: number;
   readonly csmCachedFromCascade: number;
   readonly reflectionScale: number;
+  readonly rippleSimSize: 256 | 512;
+  readonly rippleWorldSpanM: number;
   readonly shadowUpdateIntervalFrames: number;
   readonly stressTargets: StressBudgetTargets;
 }

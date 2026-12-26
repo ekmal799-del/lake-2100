@@ -25,12 +25,27 @@ import {
   buildHeightfieldShadowNode,
   type HeightfieldShadowConfig,
 } from '../render/heightfield-shadow.ts';
+import { evalUnderwaterCaustics } from '../water/water-waves.ts';
 import { TERRAIN_HALF_SPAN, TERRAIN_WORLD_SPAN } from './terrain-height.ts';
+
+export interface TerrainGroundTextureArrays {
+  readonly albedo: THREE.Texture;
+  readonly normal: THREE.Texture;
+  readonly orm: THREE.Texture;
+}
 
 export interface TerrainMaterialBundle {
   readonly material: THREE.MeshStandardNodeMaterial;
   readonly textures: readonly THREE.Texture[];
+  readonly groundArrays: TerrainGroundTextureArrays;
   setInReflectionPass(active: boolean): void;
+  setWaterOptics(
+    timeSec: number,
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    causticsStrength: number,
+    rainWetness: number,
+  ): void;
   dispose(): void;
 }
 
@@ -196,25 +211,31 @@ export async function createTerrainMaterial(
     .add(smoothstep(48.0, 92.0, y).mul(0.38))
     .add(o4.b.mul(0.24));
 
-  // 3: Wet mud strictly in shallow damp flats (modulated organically so rocky shores stay rocky)
-  const shoreMud = smoothstep(1.15, -0.35, y)
-    .mul(float(0.55).add(patchFine.mul(0.45)))
+  // 3: Wet mud in damp shore hollows and deeper silt below -2.6 m (shallow shelf stays washed alpine gravel!)
+  const deepSilt = smoothstep(-1.4, -3.4, y).mul(0.92);
+  const shoreMud = smoothstep(1.05, 0.12, y)
+    .mul(smoothstep(-1.2, -0.05, y))
+    .mul(float(0.35).add(patchFine.mul(0.35)))
     .mul(float(1.0).sub(smoothstep(0.14, 0.28, slope)));
   const hollowMud = smoothstep(0.72, 0.96, moisture)
     .mul(0.45)
     .mul(float(1.0).sub(smoothstep(0.15, 0.3, slope)));
-  const mudScore = max(shoreMud, hollowMud).add(o3.b.mul(0.16));
+  const mudScore = max(max(shoreMud, hollowMud), deepSilt).add(o3.b.mul(0.16));
 
-  // 2: Natural alpine gravel strictly along loop path, alluvial stream fans, and patchy bays
+  // 2: Washed alpine pebbles & gravel along loop path, alluvial stream fans, beach, and 0..-2.8 m clear lakebed shelf
   const bayPatch = smoothstep(0.32, 0.78, patchNoise);
   const beachBand = smoothstep(1.6, 0.3, abs(y.sub(0.45)))
-    .mul(0.44)
+    .mul(0.48)
     .mul(bayPatch.add(sediment.mul(0.6)).clamp(0.0, 1.0));
+  const shallowPebbleShelf = smoothstep(-3.2, -0.35, y)
+    .mul(smoothstep(0.45, -0.08, y))
+    .mul(1.18);
   const gravelScore = pathMask
     .mul(1.38)
     .add(sediment.mul(0.68))
     .add(beachBand)
-    .add(o2.b.mul(0.2));
+    .add(shallowPebbleShelf)
+    .add(o2.b.mul(0.22));
 
   // 1: Rich boreal moss on moist shaded hills and north-facing slopes (reaches near damp shore)
   const northBias = clamp(macroN.z.negate().mul(0.5).add(0.5), 0.0, 1.0);
@@ -250,10 +271,10 @@ export async function createTerrainMaterial(
   const w3 = rw3.div(wSum);
   const w4 = rw4.div(wSum);
 
-  // Calibrated physically realistic linear albedos (deep boreal earth, mossy turf, dark alpine gneiss)
+  // Calibrated physically realistic linear albedos (deep boreal earth, mossy turf, clean washed alpine pebbles, dark gneiss)
   const c0 = sampleDualAlbedo(0, 0.28).mul(vec3(0.68, 0.72, 0.62));
   const c1 = sampleDualAlbedo(1, 0.24).mul(vec3(0.62, 0.7, 0.56));
-  const c2 = sampleDualAlbedo(2, 0.34).mul(vec3(0.64, 0.65, 0.63));
+  const c2 = sampleDualAlbedo(2, 0.34).mul(vec3(0.76, 0.75, 0.7));
   const c3 = sampleDualAlbedo(3, 0.3).mul(vec3(0.56, 0.56, 0.52));
   const rockTri = texture(albedoArr, positionWorld.zy.mul(rockScale))
     .depth(rockLayer)
@@ -281,22 +302,68 @@ export async function createTerrainMaterial(
       )
     : float(1.0);
 
-  const wetness = smoothstep(float(0.68), float(0.02), y);
-  const wetDarken = mix(float(1.0), float(0.42), wetness);
-  const submerge = smoothstep(float(0.0), float(-2.5), y);
-  const litAlbedo = baseAlbedo.mul(macroTint).mul(totalAo).mul(wetDarken).mul(reflShadowFactor);
-  material.colorNode = mix(litAlbedo, litAlbedo.mul(vec3(0.4, 0.6, 0.65)), submerge.mul(0.7));
+  const uWaterTime = uniform(0.0);
+  const uSunDir = uniform(new THREE.Vector3(0.6, 0.35, -0.7));
+  const uSunColor = uniform(new THREE.Color(0xfff4e2));
+  const uCausticsStrength = uniform(0.0);
+  const uRainWetness = uniform(0.0);
 
-  // Roughness output (wet shoreline gets damp sheen ~0.28)
+  // Organic wave-lap darkened wet band strictly around emergent shoreline (Y = -0.05..+0.60 m).
+  // Submerged shallow pebbles (Y < -0.05 m) keep natural sunlit wet mineral albedo (~0.76) and
+  // matte roughness (no air-water specular reflection underwater!) so clear 2.5 m refraction reads crisply.
+  const lapRipple = sin(positionWorld.x.mul(0.55).add(positionWorld.z.mul(0.41)).add(uWaterTime.mul(0.85)))
+    .mul(0.055)
+    .add(cos(positionWorld.x.mul(0.23).sub(positionWorld.z.mul(0.31))).mul(0.065));
+  const emergentMask = smoothstep(float(-0.08), float(0.06), y);
+  const submergedMask = float(1.0).sub(emergentMask);
+  const shoreWet = smoothstep(float(0.62).add(lapRipple), float(0.02), y).mul(emergentMask);
+  const totalWet = max(shoreWet, uRainWetness.mul(0.65).mul(emergentMask));
+  const wetDarken = mix(float(1.0), float(0.44), totalWet);
+  const submergeAlbedoFactor = mix(float(1.0), float(0.78), submergedMask);
+
+  const litAlbedo = baseAlbedo
+    .mul(macroTint)
+    .mul(totalAo)
+    .mul(wetDarken)
+    .mul(submergeAlbedoFactor)
+    .mul(reflShadowFactor);
+  // Subtle natural mineral warmth in the 0..-2.4 m shallow pebble shelf, cooling in deeper silt
+  const deepBedFade = smoothstep(float(-1.4), float(-4.0), y);
+  const bedAlbedo = mix(
+    litAlbedo,
+    litAlbedo.mul(vec3(0.62, 0.76, 0.78)),
+    deepBedFade.mul(0.45),
+  );
+  material.colorNode = bedAlbedo;
+
+  // Sunlit shallow lakebed caustics: physically modulated by bed albedo (focused sunlight, never
+  // additive white paint) and smoothly faded by 32 m so distant/drone views never alias into speckles
+  const causticWeb = evalUnderwaterCaustics(positionWorld, uWaterTime, uSunDir);
+  const causticDistFade = smoothstep(float(32.0), float(7.0), camDist);
+  const bedShadow = heightShadowConfig ? buildHeightfieldShadowNode(heightShadowConfig, true) : float(1.0);
+  const causticGlow = uSunColor.rgb
+    .mul(causticWeb)
+    .mul(bedShadow)
+    .mul(uCausticsStrength)
+    .mul(causticDistFade)
+    .mul(float(1.0).sub(uInReflectionPass))
+    .mul(bedAlbedo.add(vec3(0.06)))
+    .mul(0.52);
+  material.emissiveNode = causticGlow;
+
+  // Roughness: glossy damp air-water film (~0.24) ONLY on emergent wet shore & rain-wetted dry land;
+  // submerged bed (y < 0) stays physically matte (~0.84) with zero underwater sky-mirror reflection!
   const baseRough = o0.g
     .mul(w0)
     .add(o1.g.mul(w1))
     .add(o2.g.mul(w2))
     .add(o3.g.mul(w3))
     .add(o4.g.mul(w4))
-    .clamp(0.46, 0.97);
-  const shoreFilm = smoothstep(float(0.75), float(0.04), y);
-  material.roughnessNode = mix(baseRough, float(0.28), shoreFilm.mul(0.85));
+    .clamp(0.48, 0.97);
+  const shoreFilm = smoothstep(float(0.64).add(lapRipple), float(0.04), y).mul(emergentMask);
+  const glossyWet = max(shoreFilm.mul(0.88), uRainWetness.mul(0.55).mul(emergentMask));
+  const emergentRough = mix(baseRough, float(0.24), glossyWet);
+  material.roughnessNode = mix(emergentRough, float(0.86), submergedMask);
 
   // Perturbed world normal (crisp 1024x1024 eroded macro normal + stronger rocky micro relief)
   const detailFade = float(1.0).sub(smoothstep(float(85.0), float(330.0), camDist));
@@ -318,8 +385,16 @@ export async function createTerrainMaterial(
   return {
     material,
     textures,
+    groundArrays: { albedo: albedoArr, normal: normalArr, orm: ormArr },
     setInReflectionPass(active: boolean) {
       uInReflectionPass.value = active ? 1.0 : 0.0;
+    },
+    setWaterOptics(timeSec, sunDir, sunColor, causticsStrength, rainWetness) {
+      uWaterTime.value = timeSec;
+      uSunDir.value.copy(sunDir);
+      uSunColor.value.copy(sunColor);
+      uCausticsStrength.value = causticsStrength;
+      uRainWetness.value = rainWetness;
     },
     dispose() {
       material.dispose();

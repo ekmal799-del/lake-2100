@@ -17,6 +17,8 @@ export const QUALITY_CONFIG: GraphicsModeConfig = {
   csmMaxFar: 320,
   csmCachedFromCascade: 2,
   reflectionScale: 0.58,
+  rippleSimSize: 512,
+  rippleWorldSpanM: 64,
   shadowUpdateIntervalFrames: 4,
   stressTargets: {
     mainTriangles: 2_380_000,

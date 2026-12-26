@@ -235,3 +235,19 @@ Verified in `node_modules/three-mesh-bvh/src/index.d.ts`:
 
 
 
+---
+
+## 12. Phase 3 Verified WebGPU & TSL Findings (Hero Lake Water & Compute Ripples)
+
+1. **`ViewportDepthTextureNode` Format Mismatch Under `reversedDepthBuffer: true` (`Textures.js:167`, `ViewportDepthTextureNode.js`, `WebGPUBackend.js:3241`):**
+   - `Textures.js:167` automatically upgrades `renderTarget.depthTexture.type` to `THREE.FloatType` (`depth32float`) whenever `renderer.reversedDepthBuffer === true`, **but** `viewportDepthTexture()`'s default singleton `_sharedDepthbuffer = new DepthTexture()` is created without a `renderTarget` (`type = UnsignedIntType` → `depth24plus`).
+   - Calling bare `viewportDepthTexture(screenUV)` in a `reversedDepthBuffer: true` `PassNode` aborts `WebGPUBackend.copyFramebufferToTexture` every frame with `Source and destination formats do not match. depth32float depth24plus`, leaving the copied depth texture at `0.0` (far plane) everywhere.
+   - **Verified fix (`src/water/lake-surface.ts`):** Pass an explicit `new THREE.DepthTexture(1, 1, reversedDepthBuffer ? THREE.FloatType : THREE.UnsignedIntType)` into `viewportTexture(screenUV, null, bgDepthTex)` (type-safe with `@types/three` and identical to `ViewportDepthTextureNode` when a texture is supplied). For a second refracted depth tap (`bgDepthBase.sample(refrUv)`), set `bgDepthRefr.updateBeforeType = THREE.NodeUpdateType.NONE` so only **one** pre-water depth copy occurs per frame.
+2. **Bilinear Pre-Water Refraction on `rg11b10ufloat` (`FramebufferTexture.js:58,67`, `ViewportTextureNode.js`, `WebGPUTextureUtils.js:335`):**
+   - `viewportSharedTexture()` wraps a default `FramebufferTexture` whose `minFilter` and `magFilter` default to `THREE.NearestFilter`, producing blocky pixelated underwater refraction.
+   - **Verified fix (`src/water/lake-surface.ts`):** Create a dedicated `new THREE.FramebufferTexture()` with `minFilter = magFilter = THREE.LinearFilter` and `generateMipmaps = false`, and pass it to `viewportTexture(finalRefrUv, null, linearBgFb)`. `WebGPUTextureUtils.js:335` matches `scenePass`'s `rg11b10ufloat` format automatically, and `ViewportTextureNode` caches per-`renderTarget` clones and disposes them cleanly on `renderTarget.dispose` (verified `32 → 32` textures across 20× Perf ↔ Qual mode switches).
+3. **WebGPU Compute Wave-Equation Ping-Pong (`src/water/ripple-sim.ts`):**
+   - A pair of `THREE.StorageTexture` (`RGBA16Float`, `256²` Perf / `512²` Qual; `48 m` / `64 m` camera-centered texel-snapped window) updated in **two CFL-stable half-steps (`A→B→A`)** per frame via `Fn().computeKernel([8, 8, 1])` with `textureLoad(readTex, ivec2)` + `textureStore(writeTex, uvec2, vec4).toWriteOnly()` keeps `texA` permanently bound as the water shader's sampled texture with zero pipeline rebuilds, zero read/write hazards, and single-tap precomputed normal slopes.
+   - On Performance ↔ Quality mode switches (`256² ↔ 512²`), dispose both `StorageTexture`s and compute nodes, recreate the pair, and call `lakeWater.syncRippleTexture(rippleSim.getOutputTexture())` (verified zero leaks across 20× switches).
+4. **Smooth Welded Procedural Boulders (`src/world/shore-rocks.ts`):**
+   - `THREE.IcosahedronGeometry` generates non-indexed triangles (unshared vertices), so `computeVertexNormals()` produces flat low-poly facets even after displacement. Welding via `mergeVertices(raw, 1e-4)` (`three/addons/utils/BufferGeometryUtils.js`) before displacement and `computeVertexNormals()` restores smooth shared normals while triplanar sampling `groundArrays.normal` (`layer = 4`) adds crisp granite micro-relief with `0 KB` extra download.

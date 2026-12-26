@@ -3,15 +3,18 @@ import { uniform } from 'three/tsl';
 import type { GraphicsModeConfig } from '../config/types.ts';
 import { REFLECTION_LAYER } from '../config/types.ts';
 import { DisposableRegistry } from '../core/lifecycle.ts';
+import { WindField } from '../core/wind.ts';
 import type { WeatherId } from '../debug/camera-views.ts';
 import { buildStaticColliderBvh, CapsuleCollider } from '../player/collision.ts';
 import type { HeightfieldShadowConfig } from '../render/heightfield-shadow.ts';
 import { CachedCSMShadowNode } from '../render/shadows.ts';
 import { AtmosphereSystem } from '../sky-weather/sky.ts';
 import type { AtmosphereLightingState } from '../sky-weather/solar.ts';
-import { createPhase2LakeSurface } from '../water/phase2-lake-surface.ts';
+import { createLakeSurface } from '../water/lake-surface.ts';
+import { LakeRippleSimulation } from '../water/ripple-sim.ts';
 import { buildWestShoreBoardwalk } from './boardwalk.ts';
 import { createFarRidgesAndTowers } from './far-ridges.ts';
+import { buildAlpineShoreRocks } from './shore-rocks.ts';
 import {
   TERRAIN_HALF_SPAN,
   TERRAIN_WORLD_SPAN,
@@ -25,6 +28,8 @@ export interface LakeWorldHandle {
   readonly heightfield: TerrainHeightfield;
   readonly gpuHeightTexture: THREE.DataTexture;
   readonly atmosphere: AtmosphereSystem;
+  readonly wind: WindField;
+  readonly rippleSim: LakeRippleSimulation;
   readonly shadowNode: CachedCSMShadowNode;
   readonly reflectionClipGroup: THREE.ClippingGroup;
   readonly sunLight: THREE.DirectionalLight;
@@ -42,6 +47,7 @@ export interface LakeWorldHandle {
     frozen: boolean,
     camera: THREE.Camera,
     renderer: THREE.WebGPURenderer,
+    dtSec?: number,
   ): void;
   dispose(): void;
 }
@@ -212,16 +218,22 @@ export async function createLakeWorld(
   const farRidges = disposables.track(createFarRidgesAndTowers(heightfield, true));
   reflectionClipGroup.add(farRidges.group);
 
-  // Calm Phase 2 lake water surface (MAIN_LAYER only, sampling HDR planar reflection + depth)
-  const lakeWater = createPhase2LakeSurface(
+  // Shared world wind field (drives water patches, ripples, and Phase 4+ trees/reeds)
+  const wind = new WindField(initialWeather);
+  const rippleSim = disposables.track(new LakeRippleSimulation(initialConfig));
+
+  // Hero Phase 3 refractive alpine lake surface (MAIN_LAYER only, pre-water depth & color refraction)
+  const lakeWater = createLakeSurface(
     heightfield,
     reflectionTexture,
     reflectionDepthTexture,
+    rippleSim,
+    renderer.reversedDepthBuffer,
     disposables,
   );
   scene.add(lakeWater.mesh);
 
-  // BVH walkable collider from exact heightfield ([-260, +260] m) + weathered timber west boardwalk
+  // BVH walkable collider from exact heightfield ([-260, +260] m) + boardwalk + shoreline granite rocks
   const colliderGeoms: THREE.BufferGeometry[] = [];
   const walkableBuild = buildTerrainChunkGeometry(heightfield, -260, -260, 520, 160);
   disposables.track(walkableBuild.geometry);
@@ -230,8 +242,42 @@ export async function createLakeWorld(
   const boardwalk = buildWestShoreBoardwalk(heightfield, disposables, colliderGeoms);
   reflectionClipGroup.add(boardwalk);
 
+  const shoreRocks = buildAlpineShoreRocks(
+    heightfield,
+    terrainMatBundle.groundArrays,
+    disposables,
+    colliderGeoms,
+  );
+  reflectionClipGroup.add(shoreRocks.group);
+
   const { geometry: colliderGeom, bvh } = buildStaticColliderBvh(colliderGeoms);
   const collider = new CapsuleCollider(bvh, colliderGeom);
+
+  // Zero-allocation scratch state for per-frame water optics & wading wakes
+  const tmpSunDir = new THREE.Vector3(0.6, 0.35, -0.7);
+  const tmpSunColor = new THREE.Color(0xfff4e2);
+  let cachedCausticsStrength = 0.0;
+  let cachedRainWetness = 0.0;
+  let lastElapsedSec = 0.0;
+  let lastWadeX = Number.NaN;
+  let lastWadeZ = Number.NaN;
+
+  const syncWaterOpticsToMaterials = (timeSec: number): void => {
+    terrainMatBundle.setWaterOptics(
+      timeSec,
+      tmpSunDir,
+      tmpSunColor,
+      cachedCausticsStrength,
+      cachedRainWetness,
+    );
+    shoreRocks.setWaterOptics(
+      timeSec,
+      tmpSunDir,
+      tmpSunColor,
+      cachedCausticsStrength,
+      cachedRainWetness,
+    );
+  };
 
   return {
     scene,
@@ -239,6 +285,8 @@ export async function createLakeWorld(
     heightfield,
     gpuHeightTexture: gpuHeightTex,
     atmosphere,
+    wind,
+    rippleSim,
     get shadowNode() {
       return shadowNode;
     },
@@ -266,12 +314,33 @@ export async function createLakeWorld(
         hemiLight,
         forceBakeEnv,
       );
+      wind.setWeather(weather, forceBakeEnv);
       uShadowKeyDir.value.set(st.keyDirection.x, st.keyDirection.y, st.keyDirection.z).normalize();
       const keyAlt = st.celestial.isNightKeyLight
         ? st.celestial.moonAltitudeDeg
         : st.celestial.sunAltitudeDeg;
       uHeightShadowStrength.value = THREE.MathUtils.smoothstep(keyAlt, 0.5, 5.5);
+
+      const sun = st.celestial.sunDirection;
+      tmpSunDir.set(sun.x, sun.y, sun.z).normalize();
+      tmpSunColor.setRGB(st.keyColor.r, st.keyColor.g, st.keyColor.b);
+      const sunFactor = st.celestial.isNightKeyLight
+        ? 0.0
+        : THREE.MathUtils.smoothstep(st.celestial.sunAltitudeDeg, 3.0, 22.0);
+      const cloudAtten = THREE.MathUtils.clamp(
+        1.0 - st.cloudCoverage * st.cloudDensity * 1.15,
+        0.08,
+        1.0,
+      );
+      cachedCausticsStrength = sunFactor * cloudAtten;
+      cachedRainWetness = wind.getState().rainIntensity;
+      syncWaterOpticsToMaterials(lastElapsedSec);
+
       lakeWater.applyAtmosphere(st);
+      lakeWater.updateSimulationUniforms(lastElapsedSec, lastElapsedSec, wind.getState());
+      if (forceBakeEnv) {
+        rippleSim.prewarm(rend, camera.position, wind.getState().rainIntensity, 28);
+      }
       farRidges.updateNightBeacons(st.starVisibility);
       return st;
     },
@@ -289,6 +358,10 @@ export async function createLakeWorld(
       sunLight = next.light;
       shadowNode = next.csm;
 
+      if (rippleSim.rebuildForMode(config)) {
+        lakeWater.syncRippleTexture(rippleSim.getOutputTexture());
+      }
+
       const st = atmosphere.getState();
       sunLight.position.set(st.keyDirection.x * 220, st.keyDirection.y * 220, st.keyDirection.z * 220);
       sunLight.color.setRGB(st.keyColor.r, st.keyColor.g, st.keyColor.b);
@@ -299,11 +372,31 @@ export async function createLakeWorld(
       elapsedSec: number,
       frozen: boolean,
       camera: THREE.Camera,
-      _rend: THREE.WebGPURenderer,
+      rend: THREE.WebGPURenderer,
+      dtSec = 1 / 60,
     ) {
+      const prevTime = frozen ? elapsedSec : lastElapsedSec;
+      lastElapsedSec = elapsedSec;
+      const windState = frozen ? wind.getState() : wind.step(dtSec);
+      cachedRainWetness = windState.rainIntensity;
+
+      // Emit gentle wading ripples if player steps into shallow shoreline water
       if (!frozen) {
-        lakeWater.setTimeSec(elapsedSec);
+        const cx = camera.position.x;
+        const cz = camera.position.z;
+        const groundY = heightfield.sampleHeight(cx, cz);
+        if (groundY < 0.04 && groundY > -1.5) {
+          if (Number.isNaN(lastWadeX) || Math.hypot(cx - lastWadeX, cz - lastWadeZ) > 0.28) {
+            rippleSim.emitWake(cx, cz, 0.45, 0.11);
+            lastWadeX = cx;
+            lastWadeZ = cz;
+          }
+        }
       }
+
+      rippleSim.step(rend, camera.position, windState.rainIntensity, dtSec, frozen);
+      lakeWater.updateSimulationUniforms(elapsedSec, prevTime, windState);
+      if (!frozen) syncWaterOpticsToMaterials(elapsedSec);
       atmosphere.nightDomeMesh.position.copy(camera.position);
     },
     dispose() {
