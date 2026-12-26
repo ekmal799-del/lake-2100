@@ -273,6 +273,8 @@ export async function createTerrainMaterial(
     .add(shallowPebbleShelf)
     .add(o2.b.mul(0.22));
 
+  // Where the plant map keeps the ground bare, a cushion of moss alone looks like spilled paint
+  const trodden = smoothstep(0.35, 0.02, cover.g).mul(smoothstep(245, 225, positionWorld.xz.length()));
   // 1: Rich boreal moss on moist shaded hills and north-facing slopes (reaches near damp shore)
   const northBias = clamp(macroN.z.negate().mul(0.5).add(0.5), 0.0, 1.0);
   const mossScore = smoothstep(
@@ -283,6 +285,7 @@ export async function createTerrainMaterial(
     .mul(smoothstep(0.18, 1.4, y))
     .mul(float(1.0).sub(smoothstep(0.26, 0.48, slope)))
     .mul(float(0.95).sub(canopy.mul(0.3)))
+    .mul(float(1.0).sub(trodden.mul(0.6)))
     .add(o1.b.sub(0.5).mul(0.45).add(0.11));
 
   // 0: Pine-needle forest floor across rolling woodland slopes & benches

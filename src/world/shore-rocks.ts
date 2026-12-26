@@ -22,9 +22,10 @@ import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { REFLECTION_LAYER } from '../config/types.ts';
 import type { DisposableRegistry } from '../core/lifecycle.ts';
 import { createPrng } from '../core/math.ts';
+import { CANOPY_LIGHT } from '../vegetation/canopy-light.ts';
 import { evalUnderwaterCaustics } from '../water/water-waves.ts';
 import { GroundNodeMaterial } from './ground-node-material.ts';
-import type { TerrainHeightfield } from './terrain-height.ts';
+import { TERRAIN_HALF_SPAN, TERRAIN_WORLD_SPAN, type TerrainHeightfield } from './terrain-height.ts';
 import type { TerrainGroundTextureArrays } from './terrain-material.ts';
 
 export interface ShoreRocksHandle {
@@ -115,6 +116,7 @@ export function buildAlpineShoreRocks(
   groundArrays: TerrainGroundTextureArrays,
   disposables: DisposableRegistry,
   colliderGeoms: THREE.BufferGeometry[],
+  canopyTexture: THREE.Texture,
 ): ShoreRocksHandle {
   const group = new THREE.Group();
   group.name = 'Lake2100 / AlpineShoreRocks';
@@ -182,14 +184,18 @@ export function buildAlpineShoreRocks(
     .mul(dryToWet)
     .mul(submergeTint);
 
-  rockMat.colorNode = finalAlbedo;
+  // Below closed crowns a stone gets less, and warmer, skylight; the ground around it does the same
+  const canopy = texture(canopyTexture, positionWorld.xz.add(TERRAIN_HALF_SPAN).div(TERRAIN_WORLD_SPAN)).r;
+  const canopyShade = float(1.0).sub(canopy.mul(0.55));
+  rockMat.aoNode = canopyShade;
+  rockMat.colorNode = finalAlbedo.mul(mix(vec3(1.0), CANOPY_LIGHT, canopy));
   // Realistic damp alpine granite roughness (0.34 above water, matte 0.80 submerged — zero chrome glare!)
   const dryRough = clamp(ormTex.g, float(0.62), float(0.95));
   const emergentRough = mix(dryRough, float(0.34), totalWet);
   rockMat.roughnessNode = mix(emergentRough, float(0.82), submergedMask);
 
   // Weathered, lichen-grown granite is far from polished; only its wet band mirrors the sky
-  rockMat.reflectanceNode = mix(float(0.4), float(1.0), totalWet);
+  rockMat.reflectanceNode = mix(float(0.4), float(1.0), totalWet).mul(canopyShade);
 
   // Delicate sunlit caustics dancing across near submerged boulders (faded smoothly by 30 m)
   const rockCamDist = length(positionWorld.sub(cameraPosition));

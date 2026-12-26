@@ -17,12 +17,9 @@ import { LakeRippleSimulation } from '../water/ripple-sim.ts';
 import { buildWestShoreBoardwalk } from './boardwalk.ts';
 import { createFarRidgesAndTowers } from './far-ridges.ts';
 import { buildAlpineShoreRocks } from './shore-rocks.ts';
-import {
-  TERRAIN_HALF_SPAN,
-  TERRAIN_WORLD_SPAN,
-  TerrainHeightfield,
-} from './terrain-height.ts';
+import { TERRAIN_HALF_SPAN, TerrainHeightfield } from './terrain-height.ts';
 import { createTerrainMaterial } from './terrain-material.ts';
+import { buildTerrainChunkGeometry, CHUNK_CELLS, CHUNK_SPAN, CHUNKS_PER_SIDE, TerrainSurface } from './terrain-surface.ts';
 
 /** Share by which the exposure rises under a closed canopy. */
 const SHADE_ADAPTATION = 0.35;
@@ -61,68 +58,6 @@ export interface LakeWorldHandle {
 }
 
 /**
- * Builds a single crack-free terrain chunk displaced from the exact CPU heightfield.
- * Shared edge coordinates match neighboring chunks bit-for-bit with continuous analytical normals.
- */
-function buildTerrainChunkGeometry(
-  heightfield: TerrainHeightfield,
-  x0: number,
-  z0: number,
-  span: number,
-  segs: number,
-): { geometry: THREE.BufferGeometry; maxY: number } {
-  const vertsPerRow = segs + 1;
-  const vertCount = vertsPerRow * vertsPerRow;
-  const positions = new Float32Array(vertCount * 3);
-  const normals = new Float32Array(vertCount * 3);
-  const nTmp = new THREE.Vector3();
-  let maxY = -Infinity;
-
-  for (let iz = 0; iz <= segs; iz += 1) {
-    const wz = z0 + (iz / segs) * span;
-    for (let ix = 0; ix <= segs; ix += 1) {
-      const wx = x0 + (ix / segs) * span;
-      const wy = heightfield.sampleHeight(wx, wz);
-      if (wy > maxY) maxY = wy;
-      heightfield.sampleNormal(wx, wz, nTmp);
-
-      const vIdx = (iz * vertsPerRow + ix) * 3;
-      positions[vIdx] = wx;
-      positions[vIdx + 1] = wy;
-      positions[vIdx + 2] = wz;
-      normals[vIdx] = nTmp.x;
-      normals[vIdx + 1] = nTmp.y;
-      normals[vIdx + 2] = nTmp.z;
-    }
-  }
-
-  const indices = new Uint32Array(segs * segs * 6);
-  let ptr = 0;
-  for (let iz = 0; iz < segs; iz += 1) {
-    for (let ix = 0; ix < segs; ix += 1) {
-      const a = iz * vertsPerRow + ix;
-      const b = a + 1;
-      const c = a + vertsPerRow;
-      const d = c + 1;
-      indices[ptr++] = a;
-      indices[ptr++] = c;
-      indices[ptr++] = b;
-      indices[ptr++] = b;
-      indices[ptr++] = c;
-      indices[ptr++] = d;
-    }
-  }
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
-  return { geometry, maxY };
-}
-
-/**
  * Builds the Phase 2 Lake 2100 hero alpine landscape:
  * - Baked hydraulic + thermal eroded 840 m heightfield rendered in frustum-culled 6x6 chunks
  * - Unified zero-tiling 5-material KTX2/ASTC PBR terrain shader (Forest, Moss, Gravel, Mud, Rock)
@@ -145,6 +80,7 @@ export async function createLakeWorld(
   const scene = new THREE.Scene();
 
   const [heightfield, forestLayout] = await Promise.all([TerrainHeightfield.load(), loadForestLayout()]);
+  const surface = new TerrainSurface(heightfield);
   const canopyTexture = disposables.track(createCanopyTexture(forestLayout));
   const gpuHeightTex = disposables.track(heightfield.createGpuHeightTexture(512));
   const uShadowKeyDir = uniform(new THREE.Vector3(0.6, 0.35, -0.7));
@@ -159,7 +95,7 @@ export async function createLakeWorld(
   disposables.track(terrainMatBundle);
 
   const forest = disposables.track(
-    await Forest.load(renderer, baseUrl, forestLayout, canopyTexture, heightfield, initialConfig.vegetation),
+    await Forest.load(renderer, baseUrl, forestLayout, canopyTexture, surface, initialConfig.vegetation),
   );
   scene.add(forest.group);
 
@@ -204,21 +140,12 @@ export async function createLakeWorld(
   // Terrain self-shadowing runs via 24h R16Float heightfield raymarch -> castShadow = false saves ~99% CSM tris!
   const terrainGroup = new THREE.Group();
   terrainGroup.name = 'Lake2100 / TerrainChunks';
-  const chunksPerSide = 6;
-  const segsPerChunk = 64;
-  const chunkSpan = TERRAIN_WORLD_SPAN / chunksPerSide;
 
-  for (let cz = 0; cz < chunksPerSide; cz += 1) {
-    for (let cx = 0; cx < chunksPerSide; cx += 1) {
-      const x0 = -TERRAIN_HALF_SPAN + cx * chunkSpan;
-      const z0 = -TERRAIN_HALF_SPAN + cz * chunkSpan;
-      const { geometry } = buildTerrainChunkGeometry(
-        heightfield,
-        x0,
-        z0,
-        chunkSpan,
-        segsPerChunk,
-      );
+  for (let cz = 0; cz < CHUNKS_PER_SIDE; cz += 1) {
+    for (let cx = 0; cx < CHUNKS_PER_SIDE; cx += 1) {
+      const x0 = -TERRAIN_HALF_SPAN + cx * CHUNK_SPAN;
+      const z0 = -TERRAIN_HALF_SPAN + cz * CHUNK_SPAN;
+      const geometry = buildTerrainChunkGeometry(heightfield, x0, z0, CHUNK_SPAN, CHUNK_CELLS);
       disposables.track(geometry);
       const chunkMesh = new THREE.Mesh(geometry, terrainMatBundle.material);
       chunkMesh.name = `TerrainChunk_${cx}_${cz}`;
@@ -251,25 +178,18 @@ export async function createLakeWorld(
   );
   scene.add(lakeWater.mesh);
 
-  // BVH walkable collider from exact heightfield ([-260, +260] m) + boardwalk + shoreline granite rocks
+  // The walker stands on the drawn ground itself, plus boardwalk, shore rocks, trunks and logs
   const colliderGeoms: THREE.BufferGeometry[] = [];
-  const walkableBuild = buildTerrainChunkGeometry(heightfield, -260, -260, 520, 160);
-  disposables.track(walkableBuild.geometry);
-  colliderGeoms.push(walkableBuild.geometry);
+  colliderGeoms.push(disposables.track(surface.buildWalkable(260)));
 
   const boardwalk = buildWestShoreBoardwalk(heightfield, disposables, colliderGeoms);
   reflectionClipGroup.add(boardwalk);
 
-  const shoreRocks = buildAlpineShoreRocks(
-    heightfield,
-    terrainMatBundle.groundArrays,
-    disposables,
-    colliderGeoms,
-  );
+  const shoreRocks = buildAlpineShoreRocks(heightfield, terrainMatBundle.groundArrays, disposables, colliderGeoms, canopyTexture);
   reflectionClipGroup.add(shoreRocks.group);
-  forest.addStones(shoreRocks.material, heightfield);
+  forest.addStones(shoreRocks.material, surface);
 
-  for (const geometry of buildForestColliders(forestLayout, heightfield, 250)) {
+  for (const geometry of buildForestColliders(forestLayout, surface, 250)) {
     colliderGeoms.push(disposables.track(geometry));
   }
 

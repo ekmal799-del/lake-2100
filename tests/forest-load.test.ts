@@ -13,7 +13,7 @@ import { PlantUniforms } from '../src/vegetation/plant-uniforms.ts';
 import { TreeSystem } from '../src/vegetation/tree-system.ts';
 import { plantUnderstory } from '../src/vegetation/understory-layout.ts';
 import { UnderstorySystem } from '../src/vegetation/understory-system.ts';
-import { ground, layout } from './forest-assets.ts';
+import { layout, surface } from './forest-assets.ts';
 
 const tex = new THREE.Texture();
 const uniforms = new PlantUniforms();
@@ -21,7 +21,7 @@ const canopyTexture = createCanopyTexture(layout);
 const planted = plantUnderstory(
   layout,
   { data: canopyTexture.image.data as Uint8Array, size: canopyTexture.image.width, halfSpan: 420, stride: 2 },
-  ground,
+  surface,
   { sparse: 1.7, full: 2.6 },
   250,
 );
@@ -31,7 +31,7 @@ const trees = new TreeSystem(
   buildDeadwood(),
   { tree: { albedo: tex, detail: tex }, impostor: { albedo: tex, normal: tex } },
   uniforms,
-  ground,
+  surface,
   PERFORMANCE_CONFIG.vegetation,
 );
 
@@ -56,7 +56,7 @@ function forestPoses(): Pose[] {
     const a = k * 2.39996;
     const x = Math.cos(a) * r;
     const z = Math.sin(a) * r;
-    const y = ground.sampleHeight(x, z);
+    const y = surface.sampleHeight(x, z);
     if (y < 0.4) continue;
     for (let d = 0; d < 4; d += 1) {
       const yaw = a + (d * Math.PI) / 2;
@@ -70,7 +70,7 @@ function forestPoses(): Pose[] {
 function buildingPoses(): Pose[] {
   return [[-40, 70], [-20, 70], [0, 70], [-40, 82], [-20, 82], [0, 82]].flatMap(([x = 0, z = 0]) =>
     Array.from({ length: 8 }, (_, d) => {
-      const y = ground.sampleHeight(x, z) + 1.7;
+      const y = surface.sampleHeight(x, z) + 1.7;
       const yaw = (d * Math.PI) / 4;
       return { name: `building (${x}, ${z}) @${d}`, position: [x, y, z], lookAt: [x + Math.cos(yaw), y, z + Math.sin(yaw)], fov: 60 } as const;
     }),

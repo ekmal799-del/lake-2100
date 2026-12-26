@@ -375,7 +375,9 @@ async function main() {
     })()`);
 
     // 20x Performance <-> Quality mode switch zero-leak check (Section 11)
-    const leakResult = await cdp.evalJson('window.__LAKE2100__.runModeSwitchLeakTest(20)');
+    // A switch itself takes about 0.4 s; the software renderer then compiles the new shaders on the CPU,
+    // which takes several seconds each time and has nothing to do with leaks
+    const leakResult = await cdp.evalJson('window.__LAKE2100__.runModeSwitchLeakTest(20)', 480_000);
     console.log('=== 20x MODE SWITCH ZERO-LEAK TEST ===');
     console.log(JSON.stringify(leakResult, null, 2));
     if (leakResult.leaked) {
