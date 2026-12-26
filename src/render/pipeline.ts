@@ -6,6 +6,8 @@ import type { GraphicsModeConfig, OutputScaleOption } from '../config/types.ts';
 import type { GpuAdapterSummary } from '../core/gpu-check.ts';
 import { PassGpuProfiler, type PassTimingsSnapshot } from './gpu-timer.ts';
 import { PlanarReflectionPass, type ReflectionPassMetrics } from '../water/planar-reflection.ts';
+import { createReflectedSunPass } from '../water/reflected-sun-pass.ts';
+import { captureWebGpuSwapchainPngAsync } from './swapchain-capture.ts';
 
 interface TaauInternals {
   _historyRenderTarget?: THREE.RenderTarget;
@@ -16,12 +18,6 @@ interface TaauInternals {
 
 interface PassNodeInternals {
   updateBefore?: (frame: unknown) => void;
-}
-
-interface WebGpuBackendInternals {
-  isWebGPUBackend?: boolean;
-  device?: GPUDevice;
-  context?: GPUCanvasContext;
 }
 
 export interface FrameRenderTelemetry {
@@ -63,6 +59,7 @@ export interface ShadowTelemetrySource {
 export class RenderEngine {
   readonly renderer: THREE.WebGPURenderer;
   readonly adapterSummary: GpuAdapterSummary;
+  readonly reflectedSunPass = createReflectedSunPass();
   private readonly backendKind: 'webgpu' | 'webgl2-qa';
 
   private renderPipeline: THREE.RenderPipeline | null = null;
@@ -90,6 +87,9 @@ export class RenderEngine {
   private lastShadowDrawCalls = 0;
   private lastReflectionDrawCalls = 0;
   private taauNeedsHistoryReset = false;
+  private taauBypass = false;
+  private onBeforeReflection: (() => void) | null = null;
+  private onAfterReflection: (() => void) | null = null;
 
   private readonly drawingSize = new THREE.Vector2();
   private deviceLostCallback: ((reason: string) => void) | null = null;
@@ -177,12 +177,22 @@ export class RenderEngine {
     return backend.isWebGPUBackend === true ? 'WebGPU' : 'WebGL 2 (fallback)';
   }
   getReflectionTexture(): THREE.Texture | null { return this.reflectionPass?.getTexture() ?? null; }
+  getReflectionDepthTexture(): THREE.DepthTexture | null { return this.reflectionPass?.getDepthTexture() ?? null; }
   getHdrFormatLabel(): string { return this.hdrFormatLabel; }
   getOutputScale(): OutputScaleOption { return this.outputScale; }
   getResolutionScale(): number { return this.resolutionScale; }
   resetProfilerStats(): void { this.profiler?.resetStats(); }
   resetTaauHistory(): void { this.taauNeedsHistoryReset = true; }
   getLatestGpuMs(): number | null { return this.profiler?.getLatestTotalMs() ?? null; }
+  setReflectionHooks(onBefore: (() => void) | null, onAfter: (() => void) | null): void {
+    this.onBeforeReflection = onBefore;
+    this.onAfterReflection = onAfter;
+  }
+  setTaauBypass(bypass: boolean): void {
+    if (this.taauBypass === bypass) return;
+    this.taauBypass = bypass;
+    this.rebuildPipeline();
+  }
 
   setOutputScale(scale: OutputScaleOption): void {
     if (this.outputScale === scale) return;
@@ -317,7 +327,11 @@ export class RenderEngine {
     }
 
     const pipeline = new THREE.RenderPipeline(this.renderer);
-    pipeline.outputNode = taauNode;
+    const baseOut = this.taauBypass ? scenePassColor : taauNode;
+    const reflDepthTex = this.reflectionPass?.getDepthTexture() ?? null;
+    pipeline.outputNode = reflDepthTex
+      ? this.reflectedSunPass.applyToNode(baseOut, scenePassDepth, reflDepthTex)
+      : baseOut;
     pipeline.needsUpdate = true;
 
     this.scenePass = scenePass;
@@ -352,14 +366,19 @@ export class RenderEngine {
 
     if (enableReflection && this.reflectionPass) {
       this.profiler?.begin('reflection');
-      this.reflectionPass.render(
-        this.renderer,
-        this.activeScene,
-        this.activeCamera,
-        internalW,
-        internalH,
-        reflectionClipGroup ?? null,
-      );
+      this.onBeforeReflection?.();
+      try {
+        this.reflectionPass.render(
+          this.renderer,
+          this.activeScene,
+          this.activeCamera,
+          internalW,
+          internalH,
+          reflectionClipGroup ?? null,
+        );
+      } finally {
+        this.onAfterReflection?.();
+      }
       this.profiler?.end('reflection');
       const rMetrics = this.reflectionPass.getMetrics();
       this.lastReflectionTriangles = rMetrics.triangles;
@@ -368,6 +387,9 @@ export class RenderEngine {
       this.lastReflectionTriangles = 0;
       this.lastReflectionDrawCalls = 0;
     }
+
+    // Sync unjittered camera matrices right before RenderPipeline (TAAU jitters inside render())
+    this.reflectedSunPass.syncCamera(this.activeCamera);
 
     const beforePipelineTris = this.renderer.info.render.triangles;
     const beforePipelineCalls = this.renderer.info.render.drawCalls;
@@ -432,56 +454,8 @@ export class RenderEngine {
     };
   }
 
-  /**
-   * Captures the currently rendered frame as a PNG data URL.
-   * Must be invoked synchronously right after renderFrame() before yielding to presentation
-   * so WebGPU copyTextureToBuffer reads the exact post-TAAU/AgX swapchain pixels.
-   */
-  async captureFramePngAsync(): Promise<string> {
-    const backend = this.renderer.backend as unknown as WebGpuBackendInternals;
-    if (backend.isWebGPUBackend && backend.device && backend.context) {
-      const tex = backend.context.getCurrentTexture();
-      const { width, height } = tex;
-      const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
-      const readBuffer = backend.device.createBuffer({
-        size: bytesPerRow * height,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-      });
-      const encoder = backend.device.createCommandEncoder();
-      encoder.copyTextureToBuffer(
-        { texture: tex },
-        { buffer: readBuffer, bytesPerRow },
-        { width, height },
-      );
-      backend.device.queue.submit([encoder.finish()]);
-      await readBuffer.mapAsync(GPUMapMode.READ);
-      const src = new Uint8Array(readBuffer.getMappedRange());
-      const rgba = new Uint8ClampedArray(width * height * 4);
-      const isBgra = tex.format === 'bgra8unorm' || tex.format === 'bgra8unorm-srgb';
-      for (let y = 0; y < height; y += 1) {
-        const sOff = y * bytesPerRow;
-        const dOff = y * width * 4;
-        for (let x = 0; x < width; x += 1) {
-          const si = sOff + x * 4;
-          const di = dOff + x * 4;
-          rgba[di] = src[si + (isBgra ? 2 : 0)] ?? 0;
-          rgba[di + 1] = src[si + 1] ?? 0;
-          rgba[di + 2] = src[si + (isBgra ? 0 : 2)] ?? 0;
-          rgba[di + 3] = 255;
-        }
-      }
-      readBuffer.unmap();
-      readBuffer.destroy();
-      const offscreen = document.createElement('canvas');
-      offscreen.width = width;
-      offscreen.height = height;
-      const ctx2d = offscreen.getContext('2d');
-      if (ctx2d) {
-        ctx2d.putImageData(new ImageData(rgba, width, height), 0, 0);
-        return offscreen.toDataURL('image/png');
-      }
-    }
-    return this.renderer.domElement.toDataURL('image/png');
+  captureFramePngAsync(): Promise<string> {
+    return captureWebGpuSwapchainPngAsync(this.renderer);
   }
 
   dispose(): void {

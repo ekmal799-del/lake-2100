@@ -20,7 +20,7 @@ import path from 'node:path';
  *     public/assets/terrain/terrain-macro-normal.ktx2 (world-space eroded macro normals)
  */
 
-const SIZE = 512;
+const SIZE = 1024;
 const WORLD_SPAN = 840; // [-420, +420] m
 const HALF_SPAN = WORLD_SPAN * 0.5;
 const CELL_SIZE = WORLD_SPAN / (SIZE - 1);
@@ -83,21 +83,25 @@ function fbm(x, z, octaves = 5) {
   return sum / norm;
 }
 
-function ridgedFbm(x, z, octaves = 4) {
+function ridgedFbm(x, z, octaves = 5, sharpness = 2.35) {
   let sum = 0;
   let amp = 0.5;
   let freq = 1;
   let norm = 0;
+  let weight = 1.0;
   for (let i = 0; i < octaves; i += 1) {
-    const n = 1 - Math.abs(vnoise(x * freq, z * freq) * 2 - 1);
-    sum += amp * n * n;
+    const raw = 1 - Math.abs(vnoise(x * freq, z * freq) * 2 - 1);
+    const n = Math.pow(raw, sharpness) * weight;
+    // Musgrave-style ridge weighting concentrates crisp secondary crags along main arêtes
+    weight = clamp(n * 1.85, 0.25, 1.0);
+    sum += amp * n;
     norm += amp;
     const nx = x * 0.8 - z * 0.6;
     const nz = x * 0.6 + z * 0.8;
     x = nx + 31.1;
     z = nz + 13.7;
-    freq *= 2.08;
-    amp *= 0.48;
+    freq *= 2.12;
+    amp *= 0.5;
   }
   return sum / norm;
 }
@@ -215,19 +219,35 @@ function buildBaseTerrain() {
         const eastHill =
           Math.exp(-Math.pow((warpX - 255) / 165, 2) - Math.pow((warpZ - 25) / 185, 2)) * 36.0;
 
-        // Folded alpine ridge spines & fine natural undulations
-        const spine = ridgedFbm(warpX * 0.0036 + 2.3, warpZ * 0.0036 - 1.7, 4) * 28.0;
-        const midDetail = fbm(wx * 0.012, wz * 0.012, 4) * 5.2;
-        const microDetail = fbm(wx * 0.042, wz * 0.042, 3) * 0.95;
+        // Chiseled alpine ridge spines, sharp granite rock spurs & micro cliff relief
+        const spine = ridgedFbm(warpX * 0.0038 + 2.3, warpZ * 0.0038 - 1.7, 5, 2.35) * 32.0;
+        const cragRibs = ridgedFbm(warpX * 0.0115 - 4.1, warpZ * 0.0115 + 3.2, 5, 2.6) * 11.5;
+        const fineCrags = ridgedFbm(wx * 0.028 + 1.9, wz * 0.028 - 2.6, 4, 2.4) * 3.1;
+        const midDetail = fbm(wx * 0.014, wz * 0.014, 4) * 3.8;
+        const microDetail = fbm(wx * 0.048, wz * 0.048, 3) * 0.85;
 
-        const hillBlend = smoothstep(10, 95, shoreDist);
+        const hillBlend = smoothstep(12, 92, shoreDist);
+        const upperCragBlend = smoothstep(26, 110, shoreDist);
         const massifSum = (sMassif + nwMassif + neMassif + swShoulder + eastHill + spine) * hillBlend;
 
-        h = riseNear + slopeBase + massifSum + midDetail * hillBlend + microDetail * smoothstep(2, 16, shoreDist);
+        h =
+          riseNear +
+          slopeBase +
+          massifSum +
+          (cragRibs + fineCrags) * upperCragBlend +
+          midDetail * hillBlend +
+          microDetail * smoothstep(2, 16, shoreDist);
+
+        // Subtle glacial bedrock strata terracing on steeper high rock slopes (>18 m)
+        const strataMask = smoothstep(18, 44, h) * upperCragBlend;
+        if (strataMask > 0.01) {
+          const strataPhase = h * 0.34 + fbm(wx * 0.018, wz * 0.018, 2) * 1.4;
+          h += Math.sin(strataPhase) * 0.72 * strataMask;
+        }
 
         // Rocky promontory bluff at (-88, -14): granite shoulder plunging cleanly into lake
         const dProm = Math.hypot((wx + 94) / 22, (wz + 14) / 15);
-        h += Math.exp(-dProm * dProm) * 4.8 * smoothstep(0, 7, shoreDist);
+        h += Math.exp(-dProm * dProm) * 5.2 * smoothstep(0, 7, shoreDist);
 
         protectMask[idx] = smoothstep(14, 0, shoreDist) * 0.72;
       }
@@ -338,15 +358,15 @@ function runHydraulicAndThermalErosion(heights, protectMask) {
   }
   for (const b of brushOffsets) b[2] /= weightSum;
 
-  const droplets = 220_000;
-  const maxSteps = 55;
-  const inertia = 0.08;
-  const sedimentCapacityFactor = 4.2;
-  const minSedimentCapacity = 0.015;
-  const erodeSpeed = 0.28;
-  const depositSpeed = 0.26;
-  const evaporateSpeed = 0.018;
-  const gravity = 4.0;
+  const droplets = 480_000;
+  const maxSteps = 92;
+  const inertia = 0.06;
+  const sedimentCapacityFactor = 4.6;
+  const minSedimentCapacity = 0.014;
+  const erodeSpeed = 0.34;
+  const depositSpeed = 0.24;
+  const evaporateSpeed = 0.012;
+  const gravity = 4.2;
 
   for (let d = 0; d < droplets; d += 1) {
     let posX = 4 + rand() * (SIZE - 9);
@@ -445,10 +465,10 @@ function runHydraulicAndThermalErosion(heights, protectMask) {
     }
   }
 
-  // Thermal talus relaxation (6 passes) so scree fans smooth while steep granite stays craggy
-  const talusThreshold = CELL_SIZE * 0.92; // ~42.5 deg angle of repose
+  // Thermal talus relaxation (4 passes, steeper granite repose) keeps cliffs angular & craggy
+  const talusThreshold = CELL_SIZE * 1.08; // ~47.2 deg alpine granite cliff repose
   const nextH = new Float32Array(heights);
-  for (let iter = 0; iter < 6; iter += 1) {
+  for (let iter = 0; iter < 4; iter += 1) {
     nextH.set(heights);
     for (let z = 2; z < SIZE - 2; z += 1) {
       for (let x = 2; x < SIZE - 2; x += 1) {
@@ -558,11 +578,11 @@ function computeNormalsAndSplat(heights, pathMask, streamMask, flowAccum, sedime
       normalRgba[p4 + 2] = clamp(Math.round((nz * 0.5 + 0.5) * 255), 0, 255);
       normalRgba[p4 + 3] = 255;
 
-      // Horizon-based local cavity AO (samples 2 and 6 cells away in 8 directions)
+      // Horizon-based local cavity AO (samples 3, 8, and 18 cells away in 8 directions)
       let occSum = 0;
       for (const [dx, dz] of dirs) {
         let maxSin = 0;
-        for (const r of [2, 5, 10]) {
+        for (const r of [3, 8, 18]) {
           const sx = clamp(x + dx * r, 0, SIZE - 1);
           const sz = clamp(z + dz * r, 0, SIZE - 1);
           const dist = Math.hypot(dx * r, dz * r) * CELL_SIZE;
@@ -572,7 +592,7 @@ function computeNormalsAndSplat(heights, pathMask, streamMask, flowAccum, sedime
         }
         occSum += clamp(maxSin, 0, 1);
       }
-      const cavityAo = clamp(1.0 - (occSum / dirs.length) * 1.15, 0.25, 1.0);
+      const cavityAo = clamp(1.0 - (occSum / dirs.length) * 1.28, 0.2, 1.0);
 
       // Moisture (R): high near water, in stream channel, and along hydraulic drainage rills
       const waterProximity = smoothstep(3.8, -0.3, hC);
@@ -658,10 +678,10 @@ function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.mkdirSync(SCRATCH_DIR, { recursive: true });
 
-  console.log('1. Sculpting base Lake 2100 basin, coves, promontory, stream, building bench & 60 m hills...');
+  console.log('1. Sculpting base 1024x1024 Lake 2100 basin, coves, promontory, stream, bench & alpine crags...');
   const { heights, pathMask, protectMask, streamMask } = buildBaseTerrain();
 
-  console.log('2. Running 220,000-droplet hydraulic erosion + 6-pass thermal talus relaxation...');
+  console.log('2. Running 480,000-droplet hydraulic erosion + 4-pass granite thermal talus relaxation...');
   const { flowAccum, sedimentDeposit } = runHydraulicAndThermalErosion(heights, protectMask);
 
   // Verify key Section 3 landmark heights

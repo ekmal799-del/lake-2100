@@ -16,15 +16,21 @@ import {
   smoothstep,
   texture,
   transformNormalToView,
+  uniform,
   vec2,
   vec3,
 } from 'three/tsl';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import {
+  buildHeightfieldShadowNode,
+  type HeightfieldShadowConfig,
+} from '../render/heightfield-shadow.ts';
 import { TERRAIN_HALF_SPAN, TERRAIN_WORLD_SPAN } from './terrain-height.ts';
 
 export interface TerrainMaterialBundle {
   readonly material: THREE.MeshStandardNodeMaterial;
   readonly textures: readonly THREE.Texture[];
+  setInReflectionPass(active: boolean): void;
   dispose(): void;
 }
 
@@ -37,14 +43,14 @@ export interface TerrainMaterialBundle {
  *   Layer 3: Wet Mud (shoreline transition & drainage hollows)
  *   Layer 4: Alpine Granite Rock (steep slopes & rocky headland, triplanar projected)
  *
- * Uses only 5 total texture bindings (3 CompressedArrayTextures + 2 world maps) to stay
- * safely below WebGPU's 16-sampled-texture stage limit alongside CSM shadows & PMREM IBL.
- * Shared TSL nodes hoist splat/macro-normal/ORM fetches once per fragment across albedo,
- * roughness, and normal outputs. Contains ZERO fragment Discard() instructions.
+ * Uses 5 KTX2 texture bindings (+ 1 R16Float height texture = 6 total, safely below WebGPU's
+ * 16-sampled-texture stage limit alongside CSM shadows & PMREM IBL).
+ * Contains ZERO fragment Discard() instructions.
  */
 export async function createTerrainMaterial(
   renderer: THREE.WebGPURenderer,
   baseUrl: string,
+  heightShadowConfig: HeightfieldShadowConfig | null = null,
 ): Promise<TerrainMaterialBundle> {
   const loader = new KTX2Loader();
   loader.setTranscoderPath(`${baseUrl}libs/basis/`);
@@ -261,13 +267,24 @@ export async function createTerrainMaterial(
   const baseAlbedo = c0.mul(w0).add(c1.mul(w1)).add(c2.mul(w2)).add(c3.mul(w3)).add(c4.mul(w4));
   const macroTint = mix(vec3(0.82, 0.88, 0.84), vec3(1.08, 1.05, 0.97), patchNoise);
   const microAo = o0.r.mul(w0).add(o1.r.mul(w1)).add(o2.r.mul(w2)).add(o3.r.mul(w3)).add(o4.r.mul(w4));
-  const cavityAo = mix(float(0.34), float(1.0), splat.a);
-  const totalAo = mix(float(0.55), float(1.0), microAo).mul(cavityAo);
+  const cavityAo = mix(float(0.24), float(1.0), splat.a);
+  const totalAo = mix(float(0.52), float(1.0), microAo).mul(cavityAo);
+
+  // During PlanarReflectionPass (shadowMap.enabled = false), apply fast 5-step heightfield
+  // mountain shadows to reflected slopes so the lake reflects sunlit vs shaded valleys accurately.
+  const uInReflectionPass = uniform(0.0);
+  const reflShadowFactor = heightShadowConfig
+    ? mix(
+        float(1.0),
+        mix(float(0.44), float(1.0), buildHeightfieldShadowNode(heightShadowConfig, true)),
+        uInReflectionPass,
+      )
+    : float(1.0);
 
   const wetness = smoothstep(float(0.68), float(0.02), y);
   const wetDarken = mix(float(1.0), float(0.42), wetness);
   const submerge = smoothstep(float(0.0), float(-2.5), y);
-  const litAlbedo = baseAlbedo.mul(macroTint).mul(totalAo).mul(wetDarken);
+  const litAlbedo = baseAlbedo.mul(macroTint).mul(totalAo).mul(wetDarken).mul(reflShadowFactor);
   material.colorNode = mix(litAlbedo, litAlbedo.mul(vec3(0.4, 0.6, 0.65)), submerge.mul(0.7));
 
   // Roughness output (wet shoreline gets damp sheen ~0.28)
@@ -277,19 +294,20 @@ export async function createTerrainMaterial(
     .add(o2.g.mul(w2))
     .add(o3.g.mul(w3))
     .add(o4.g.mul(w4))
-    .clamp(0.48, 0.97);
+    .clamp(0.46, 0.97);
   const shoreFilm = smoothstep(float(0.75), float(0.04), y);
   material.roughnessNode = mix(baseRough, float(0.28), shoreFilm.mul(0.85));
 
-  // Perturbed world normal (eroded 512x512 macro normal + crisp micro normal detail)
-  const detailFade = float(1.0).sub(smoothstep(float(55.0), float(210.0), camDist));
+  // Perturbed world normal (crisp 1024x1024 eroded macro normal + stronger rocky micro relief)
+  const detailFade = float(1.0).sub(smoothstep(float(85.0), float(330.0), camDist));
+  const rockDetailBoost = float(1.0).add(w4.mul(0.45));
   const detailXY = sampleDualNormalXY(0, 0.28)
     .mul(w0)
     .add(sampleDualNormalXY(1, 0.24).mul(w1))
     .add(sampleDualNormalXY(2, 0.34).mul(w2))
     .add(sampleDualNormalXY(3, 0.3).mul(w3))
-    .add(sampleDualNormalXY(4, 0.11).mul(w4))
-    .mul(detailFade.mul(0.68));
+    .add(sampleDualNormalXY(4, 0.13).mul(w4))
+    .mul(detailFade.mul(0.95).mul(rockDetailBoost));
   const perturbedWorldN = normalize(
     vec3(macroN.x.add(detailXY.x), macroN.y, macroN.z.add(detailXY.y)),
   );
@@ -300,6 +318,9 @@ export async function createTerrainMaterial(
   return {
     material,
     textures,
+    setInReflectionPass(active: boolean) {
+      uInReflectionPass.value = active ? 1.0 : 0.0;
+    },
     dispose() {
       material.dispose();
       for (const tex of textures) tex.dispose();

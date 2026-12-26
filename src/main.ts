@@ -8,6 +8,7 @@ import { FramePacer } from './core/frame-pacing.ts';
 import { probeWebGpuSupport } from './core/gpu-check.ts';
 import { DrsController } from './render/drs.ts';
 import { RenderEngine, type ShadowTelemetrySource } from './render/pipeline.ts';
+import { downloadDataUrlPng } from './render/swapchain-capture.ts';
 import { PlayerInput } from './player/input.ts';
 import { WalkerController } from './player/walker.ts';
 import { createLakeWorld, type LakeWorldHandle } from './world/lake-world.ts';
@@ -80,6 +81,7 @@ async function bootstrap(): Promise<void> {
     currentConfig,
     renderEngine.renderer,
     renderEngine.getReflectionTexture(),
+    renderEngine.getReflectionDepthTexture(),
     import.meta.env.BASE_URL,
     currentTimeHours,
     currentWeather,
@@ -106,13 +108,14 @@ async function bootstrap(): Promise<void> {
 
   const applyAtmosphere = (forceBakeEnv = false): void => {
     if (currentSceneKind !== 'simple-terrain') return;
-    lakeWorld.setTimeAndWeather(
+    const st = lakeWorld.setTimeAndWeather(
       currentTimeHours,
       currentWeather,
       camera,
       renderEngine.renderer,
       forceBakeEnv,
     );
+    renderEngine.reflectedSunPass.applyAtmosphere(st);
     if (forceBakeEnv) {
       renderEngine.resetTaauHistory();
     }
@@ -147,6 +150,7 @@ async function bootstrap(): Promise<void> {
       activeShadowTelemetry = stressScene.shadowNode;
       activeClipGroup = stressScene.reflectionClipGroup;
       renderEngine.renderer.toneMappingExposure = 1.0;
+      renderEngine.reflectedSunPass.setEnabled(false);
       renderEngine.attachScene(stressScene.scene, camera, currentConfig);
       renderEngine.setResolutionScale(startScale);
       renderEngine.resetProfilerStats();
@@ -159,6 +163,7 @@ async function bootstrap(): Promise<void> {
       lakeWorld.rebuildForMode(currentConfig, renderEngine.renderer);
       activeShadowTelemetry = lakeWorld.shadowNode;
       activeClipGroup = lakeWorld.reflectionClipGroup;
+      renderEngine.reflectedSunPass.setEnabled(true);
       renderEngine.attachScene(lakeWorld.scene, camera, currentConfig);
       applyAtmosphere(false);
       renderEngine.setResolutionScale(startScale);
@@ -247,18 +252,12 @@ async function bootstrap(): Promise<void> {
       onStartSimpleBenchmark: () => {
         input.setEnabled(false);
         drs.setLocked(false);
-        void benchRunner.startSegmented(
-          'simple-terrain-benchmark',
-          buildSimpleTerrainBenchmarkPlan(urlParams.benchDurationOverrideSec),
-        );
+        void benchRunner.startSegmented('simple-terrain-benchmark', buildSimpleTerrainBenchmarkPlan(urlParams.benchDurationOverrideSec));
       },
       onStartStressBenchmark: () => {
         input.setEnabled(false);
         drs.setLocked(false);
-        void benchRunner.startSegmented(
-          'synthetic-stress-benchmark',
-          buildSyntheticStressBenchmarkPlan(urlParams.benchDurationOverrideSec),
-        );
+        void benchRunner.startSegmented('synthetic-stress-benchmark', buildSyntheticStressBenchmarkPlan(urlParams.benchDurationOverrideSec));
       },
       onStartEndurance: (mode, sceneKind) => {
         input.setEnabled(false);
@@ -270,39 +269,24 @@ async function bootstrap(): Promise<void> {
         hud.setHiddenForCapture(true);
         requestAnimationFrame(() => {
           renderEngine.renderFrame(true, activeShadowTelemetry, activeClipGroup);
-          void renderEngine
-            .captureFramePngAsync()
-            .then((dataUrl) => {
-              hud.setHiddenForCapture(false);
-              const link = document.createElement('a');
-              link.href = dataUrl;
-              link.download = `lake-2100-phase2-${Date.now()}.png`;
-              link.click();
-            })
-            .catch((err: unknown) => {
-              hud.setHiddenForCapture(false);
-              errorPanel.report('PhotoCapture', String(err), true);
-            });
+          void renderEngine.captureFramePngAsync().then((url) => {
+            hud.setHiddenForCapture(false);
+            downloadDataUrlPng(url, `lake-2100-phase2-${Date.now()}.png`);
+          }).catch((err: unknown) => {
+            hud.setHiddenForCapture(false);
+            errorPanel.report('PhotoCapture', String(err), true);
+          });
         });
       },
       onToggleFullscreen: () => {
-        if (!document.fullscreenElement) {
-          void document.documentElement.requestFullscreen?.().catch(() => undefined);
-        } else {
-          void document.exitFullscreen?.().catch(() => undefined);
-        }
+        const op = !document.fullscreenElement ? document.documentElement.requestFullscreen?.() : document.exitFullscreen?.();
+        void op?.catch(() => undefined);
       },
       onResetPosition: () => {
         const [sx, sy, sz] = WORLD_CONSTANTS.startPosition;
         walker.teleport(sx, sy, sz, WORLD_CONSTANTS.startYawRad, WORLD_CONSTANTS.startPitchRad);
       },
-      onTriggerErrorPanelTest: () => {
-        errorPanel.report(
-          'manual-diagnostic-test',
-          'Phase 2 on-screen error panel verification test (not a real crash).',
-          true,
-        );
-      },
+      onTriggerErrorPanelTest: () => errorPanel.report('manual-diagnostic-test', 'Phase 2 on-screen error panel verification test (not a real crash).', true),
     },
   );
   hudRef = hud;
@@ -335,8 +319,21 @@ async function bootstrap(): Promise<void> {
     if (e.code === 'KeyM') hud.openSettings();
   });
 
+  let showSunDiscInReflection = false;
+  renderEngine.setReflectionHooks(
+    () => {
+      if (!showSunDiscInReflection) lakeWorld.atmosphere.skyMesh.showSunDisc.value = 0;
+      lakeWorld.setInReflectionPass(true);
+    },
+    () => {
+      lakeWorld.atmosphere.skyMesh.showSunDisc.value = 1;
+      lakeWorld.setInReflectionPass(false);
+    },
+  );
+
   registerQaDebugApi({
     renderEngine,
+    camera,
     pacer,
     lakeWorld,
     getErrors: () => errorPanel.getErrorMessages(),
@@ -371,10 +368,22 @@ async function bootstrap(): Promise<void> {
       lakeWorld.update(clock.getElapsedSec(), true, camera, renderEngine.renderer);
       renderEngine.resetTaauHistory();
     },
+    onSetCameraPose: () => {
+      activeViewId = -1;
+      input.setEnabled(false);
+      hud.setHiddenForCapture(true);
+      drs.setLocked(true);
+    },
+    onSetReflectionSunDisc: (visible) => {
+      showSunDiscInReflection = visible;
+      renderEngine.reflectedSunPass.setEnabled(!visible && currentSceneKind === 'simple-terrain');
+    },
     onPrepareCaptureFrame: () => {
-      applyFixedViewIfRequested();
-      if (stressScene) stressScene.update(clock.getElapsedSec(), true);
-      else lakeWorld.update(clock.getElapsedSec(), true, camera, renderEngine.renderer);
+      if (activeViewId !== null && activeViewId >= 1) applyFixedViewIfRequested();
+      const tSec = clock.getElapsedSec();
+      renderEngine.reflectedSunPass.setTimeSec(tSec);
+      if (stressScene) stressScene.update(tSec, true);
+      else lakeWorld.update(tSec, true, camera, renderEngine.renderer);
     },
     onActivateSceneAndMode: (scene, mode) => activateSceneAndMode(scene, mode),
     onRunQuickStressBenchmark: (durationSec) => {
@@ -412,26 +421,25 @@ async function bootstrap(): Promise<void> {
       applyAtmosphere(false);
     }
 
-    if (benchRunner.isRunning()) {
+    const elapsedSec = clock.getElapsedSec();
+    if (!clock.isFrozen()) renderEngine.reflectedSunPass.setTimeSec(elapsedSec);
+
+    const benchActive = benchRunner.isRunning();
+    if (benchActive) {
       benchRunner.updateCamera(camera, nowMs);
-      if (stressScene) stressScene.update(clock.getElapsedSec(), false);
-      else lakeWorld.update(clock.getElapsedSec(), false, camera, renderEngine.renderer);
     } else if (activeViewId !== null) {
-      applyFixedViewIfRequested();
-      if (stressScene) stressScene.update(clock.getElapsedSec(), clock.isFrozen());
-      else lakeWorld.update(clock.getElapsedSec(), clock.isFrozen(), camera, renderEngine.renderer);
+      if (activeViewId >= 1) applyFixedViewIfRequested();
     } else {
       const inputSnap = input.sample(presentDeltaMs / 1000);
       if (inputSnap.lookDeltaYaw !== 0 || inputSnap.lookDeltaPitch !== 0) {
         walker.applyLookDelta(inputSnap.lookDeltaYaw, inputSnap.lookDeltaPitch);
       }
-      for (let s = 0; s < steps; s += 1) {
-        walker.step(fixedDt, inputSnap);
-      }
+      for (let s = 0; s < steps; s += 1) walker.step(fixedDt, inputSnap);
       walker.applyToCamera(camera, alpha);
-      if (stressScene) stressScene.update(clock.getElapsedSec(), clock.isFrozen());
-      else lakeWorld.update(clock.getElapsedSec(), clock.isFrozen(), camera, renderEngine.renderer);
     }
+    const sceneFrozen = benchActive ? false : clock.isFrozen();
+    if (stressScene) stressScene.update(elapsedSec, sceneFrozen);
+    else lakeWorld.update(elapsedSec, sceneFrozen, camera, renderEngine.renderer);
 
     renderEngine.renderFrame(true, activeShadowTelemetry, activeClipGroup, (gpuTotalMs) => {
       const newScale = drs.recordSample(gpuTotalMs, performance.now());
@@ -452,14 +460,13 @@ async function bootstrap(): Promise<void> {
 
     if (nowMs - lastHudUpdateMs >= 330) {
       lastHudUpdateMs = nowMs;
-      if (currentTimeSpeed !== 'paused' && hud.isModalOpen()) {
-        hud.syncTime(currentTimeHours);
-      }
+      if (currentTimeSpeed !== 'paused' && hud.isModalOpen()) hud.syncTime(currentTimeHours);
       const pacing = pacer.getSnapshot();
       const atm = lakeWorld.atmosphere.getState();
+      const pt = telemetry.passTimings;
       const gpuStr =
-        telemetry.passTimings.timestampsAvailable && telemetry.passTimings.totalMs !== null
-          ? `${telemetry.passTimings.totalMs.toFixed(2)} ms (TAAU ${telemetry.passTimings.taauMs?.toFixed(2) ?? '-'} ms)`
+        pt.timestampsAvailable && pt.totalMs !== null
+          ? `${pt.totalMs.toFixed(2)} ms (TAAU ${pt.taauMs?.toFixed(2) ?? '-'} ms)`
           : 'timestamps N/A';
       hud.updateTelemetryText(
         [
@@ -481,13 +488,12 @@ async function bootstrap(): Promise<void> {
 void bootstrap().catch((err: unknown) => {
   const msg = err instanceof Error ? `${err.name}: ${err.message}\n${err.stack ?? ''}` : String(err);
   const appEl = document.getElementById('app');
-  if (appEl) {
-    appEl.innerHTML = '';
-    renderWebGpuUnavailableScreen(
-      appEl,
-      'تعذّر تشغيل بحيرة 2100',
-      'حدث خطأ غير متوقع أثناء التشغيل. يرجى نسخ التفاصيل أدناه وإرسالها.',
-      msg,
-    );
-  }
+  if (!appEl) return;
+  appEl.innerHTML = '';
+  renderWebGpuUnavailableScreen(
+    appEl,
+    'تعذّر تشغيل بحيرة 2100',
+    'حدث خطأ غير متوقع أثناء التشغيل. يرجى نسخ التفاصيل أدناه وإرسالها.',
+    msg,
+  );
 });

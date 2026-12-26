@@ -1,9 +1,11 @@
 import * as THREE from 'three/webgpu';
+import { uniform } from 'three/tsl';
 import type { GraphicsModeConfig } from '../config/types.ts';
 import { REFLECTION_LAYER } from '../config/types.ts';
 import { DisposableRegistry } from '../core/lifecycle.ts';
 import type { WeatherId } from '../debug/camera-views.ts';
 import { buildStaticColliderBvh, CapsuleCollider } from '../player/collision.ts';
+import type { HeightfieldShadowConfig } from '../render/heightfield-shadow.ts';
 import { CachedCSMShadowNode } from '../render/shadows.ts';
 import { AtmosphereSystem } from '../sky-weather/sky.ts';
 import type { AtmosphereLightingState } from '../sky-weather/solar.ts';
@@ -25,6 +27,7 @@ export interface LakeWorldHandle {
   readonly shadowNode: CachedCSMShadowNode;
   readonly reflectionClipGroup: THREE.ClippingGroup;
   readonly sunLight: THREE.DirectionalLight;
+  setInReflectionPass(active: boolean): void;
   setTimeAndWeather(
     timeHours: number,
     weather: WeatherId,
@@ -118,6 +121,7 @@ export async function createLakeWorld(
   initialConfig: GraphicsModeConfig,
   renderer: THREE.WebGPURenderer,
   reflectionTexture: THREE.Texture | null,
+  reflectionDepthTexture: THREE.DepthTexture | null,
   baseUrl: string,
   initialTimeHours: number,
   initialWeather: WeatherId,
@@ -125,10 +129,17 @@ export async function createLakeWorld(
   const disposables = new DisposableRegistry();
   const scene = new THREE.Scene();
 
-  const [heightfield, terrainMatBundle] = await Promise.all([
-    TerrainHeightfield.load(`${baseUrl}assets/terrain/heightfield.bin`),
-    createTerrainMaterial(renderer, baseUrl),
-  ]);
+  const heightfield = await TerrainHeightfield.load(`${baseUrl}assets/terrain/heightfield.bin`);
+  const gpuHeightTex = disposables.track(heightfield.createGpuHeightTexture(512));
+  const uShadowKeyDir = uniform(new THREE.Vector3(0.6, 0.35, -0.7));
+  const uHeightShadowStrength = uniform(1.0);
+  const heightShadowConfig: HeightfieldShadowConfig = {
+    heightTexture: gpuHeightTex,
+    uKeyDir: uShadowKeyDir,
+    uStrength: uHeightShadowStrength,
+  };
+
+  const terrainMatBundle = await createTerrainMaterial(renderer, baseUrl, heightShadowConfig);
   disposables.track(terrainMatBundle);
 
   // Reflection clipping group: disabled in main pass (zero Discard/clip overhead on Adreno Early-Z),
@@ -157,7 +168,7 @@ export async function createLakeWorld(
     light.layers.enable(REFLECTION_LAYER);
     scene.add(light);
     scene.add(light.target);
-    const csm = new CachedCSMShadowNode(light, cfg);
+    const csm = new CachedCSMShadowNode(light, cfg, heightShadowConfig);
     light.shadow.shadowNode = csm;
     return { light, csm };
   };
@@ -167,6 +178,7 @@ export async function createLakeWorld(
 
   // Build frustum-culled 6x6 eroded terrain chunks once (shared cleanly across Perf & Quality modes
   // so mode switches swap CSM/DRS/reflection buffers in milliseconds with zero geometry churn).
+  // Terrain self-shadowing runs via 24h R16Float heightfield raymarch -> castShadow = false saves ~99% CSM tris!
   const terrainGroup = new THREE.Group();
   terrainGroup.name = 'Lake2100 / TerrainChunks';
   const chunksPerSide = 6;
@@ -177,7 +189,7 @@ export async function createLakeWorld(
     for (let cx = 0; cx < chunksPerSide; cx += 1) {
       const x0 = -TERRAIN_HALF_SPAN + cx * chunkSpan;
       const z0 = -TERRAIN_HALF_SPAN + cz * chunkSpan;
-      const { geometry, maxY } = buildTerrainChunkGeometry(
+      const { geometry } = buildTerrainChunkGeometry(
         heightfield,
         x0,
         z0,
@@ -188,7 +200,7 @@ export async function createLakeWorld(
       const chunkMesh = new THREE.Mesh(geometry, terrainMatBundle.material);
       chunkMesh.name = `TerrainChunk_${cx}_${cz}`;
       chunkMesh.receiveShadow = true;
-      chunkMesh.castShadow = maxY > 0.5;
+      chunkMesh.castShadow = false;
       chunkMesh.layers.enable(REFLECTION_LAYER);
       terrainGroup.add(chunkMesh);
     }
@@ -199,8 +211,13 @@ export async function createLakeWorld(
   const farRidges = disposables.track(createFarRidgesAndTowers(heightfield, true));
   reflectionClipGroup.add(farRidges.group);
 
-  // Calm Phase 2 lake water surface (MAIN_LAYER only, sampling HDR planar reflection)
-  const lakeWater = createPhase2LakeSurface(heightfield, reflectionTexture, disposables);
+  // Calm Phase 2 lake water surface (MAIN_LAYER only, sampling HDR planar reflection + depth)
+  const lakeWater = createPhase2LakeSurface(
+    heightfield,
+    reflectionTexture,
+    reflectionDepthTexture,
+    disposables,
+  );
   scene.add(lakeWater.mesh);
 
   // BVH walkable collider from exact heightfield ([-260, +260] m) + weathered timber west boardwalk
@@ -227,6 +244,9 @@ export async function createLakeWorld(
     get sunLight() {
       return sunLight;
     },
+    setInReflectionPass(active: boolean) {
+      terrainMatBundle.setInReflectionPass(active);
+    },
     setTimeAndWeather(
       timeHours: number,
       weather: WeatherId,
@@ -244,6 +264,11 @@ export async function createLakeWorld(
         hemiLight,
         forceBakeEnv,
       );
+      uShadowKeyDir.value.set(st.keyDirection.x, st.keyDirection.y, st.keyDirection.z).normalize();
+      const keyAlt = st.celestial.isNightKeyLight
+        ? st.celestial.moonAltitudeDeg
+        : st.celestial.sunAltitudeDeg;
+      uHeightShadowStrength.value = THREE.MathUtils.smoothstep(keyAlt, 0.5, 5.5);
       lakeWater.applyAtmosphere(st);
       farRidges.updateNightBeacons(st.starVisibility);
       return st;

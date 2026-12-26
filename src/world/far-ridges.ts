@@ -6,9 +6,11 @@ import {
   float,
   mix,
   normalWorld,
+  normalize,
   positionWorld,
   sin,
   smoothstep,
+  transformNormalToView,
   uniform,
   vec3,
 } from 'three/tsl';
@@ -43,22 +45,25 @@ function vnoise(x: number, z: number): number {
   return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
 }
 
-function ridgedAlpine(x: number, z: number, octaves = 5): number {
+function ridgedAlpine(x: number, z: number, octaves = 6, power = 2.4): number {
   let sum = 0;
   let amp = 0.5;
   let freq = 1;
   let norm = 0;
+  let weight = 1.0;
   let px = x;
   let pz = z;
   for (let i = 0; i < octaves; i += 1) {
-    const n = 1 - Math.abs(vnoise(px * freq, pz * freq) * 2 - 1);
-    sum += amp * n * n;
+    const raw = 1 - Math.abs(vnoise(px * freq, pz * freq) * 2 - 1);
+    const n = Math.pow(raw, power) * weight;
+    weight = Math.min(1.0, Math.max(0.28, n * 1.9));
+    sum += amp * n;
     norm += amp;
     const nx = px * 0.8 - pz * 0.6;
     const nz = px * 0.6 + pz * 0.8;
     px = nx + 19.7;
     pz = nz - 11.3;
-    freq *= 2.06;
+    freq *= 2.1;
     amp *= 0.5;
   }
   return sum / norm;
@@ -84,19 +89,20 @@ export function sampleFarRidgeHeight(
 
   const ang = Math.atan2(wz, wx);
   // Three concentric overlapping alpine ridge waves (~1.0 km, ~1.8 km, ~3.3 km)
-  const wave1 = Math.exp(-Math.pow((rad - 1020) / 360, 2)) * 128.0;
-  const wave2 = Math.exp(-Math.pow((rad - 1820) / 520, 2)) * 255.0;
-  const wave3 = Math.exp(-Math.pow((rad - 3350) / 920, 2)) * 430.0;
+  const wave1 = Math.exp(-Math.pow((rad - 1020) / 360, 2)) * 136.0;
+  const wave2 = Math.exp(-Math.pow((rad - 1820) / 520, 2)) * 275.0;
+  const wave3 = Math.exp(-Math.pow((rad - 3350) / 920, 2)) * 455.0;
 
   // Preserve a graceful saddle on the direct north axis at ~1.0 km so the 1.6 km northern ridge
-  // and its three slender towers stand clearly framed from the south shore & boardwalk!
+  // and its three slender towers stand clearly framed from the south shore & boardwalk
   const northAngDiff = Math.atan2(Math.sin(ang + Math.PI * 0.5), Math.cos(ang + Math.PI * 0.5));
   const northMidSaddle = 1.0 - 0.42 * Math.exp(-Math.pow(northAngDiff / 0.36, 2));
 
-  const ridgeShape = ridgedAlpine(wx * 0.00082 + 3.1, wz * 0.00082 - 2.4, 5);
-  const spurDetail = ridgedAlpine(wx * 0.0021 - 5.2, wz * 0.0021 + 4.1, 3) * 0.35;
+  const ridgeShape = ridgedAlpine(wx * 0.00086 + 3.1, wz * 0.00086 - 2.4, 6, 2.4);
+  const spurDetail = ridgedAlpine(wx * 0.0024 - 5.2, wz * 0.0024 + 4.1, 4, 2.65) * 0.45;
+  const peakCrests = ridgedAlpine(wx * 0.0052 + 7.1, wz * 0.0052 - 3.3, 3, 2.5) * 0.16;
   const mountainH =
-    (wave1 * northMidSaddle + wave2 + wave3) * (0.42 + 0.85 * ridgeShape + spurDetail) +
+    (wave1 * northMidSaddle + wave2 + wave3) * (0.36 + 0.94 * ridgeShape + spurDetail + peakCrests) +
     Math.min(140, distFromBox * 0.045);
 
   return edgeH * (1 - smoothBlend) + Math.max(edgeH * 0.65, mountainH) * smoothBlend;
@@ -115,22 +121,20 @@ export function createFarRidgesAndTowers(
   group.name = 'Lake2100 / FarRidgesAndTowers';
 
   // 1. Annular radial mountain mesh seamlessly overlapping the 840 m square terrain border
-  const angularSegs = isQuality ? 168 : 120;
-  const radialSegs = isQuality ? 48 : 34;
+  const angularSegs = isQuality ? 240 : 180;
+  const radialSegs = isQuality ? 64 : 48;
 
   const positions: number[] = [];
   const indices: number[] = [];
 
   for (let ir = 0; ir <= radialSegs; ir += 1) {
     const t = ir / radialSegs;
-    // Exponential radial spacing: fine stitch near 400 m border, broad mountain ridges to 4,150 m
     const rScale = Math.pow(t, 1.88);
     for (let ia = 0; ia <= angularSegs; ia += 1) {
       const theta = (ia / angularSegs) * Math.PI * 2;
       const cosT = Math.cos(theta);
       const sinT = Math.sin(theta);
 
-      // Inner ring sits cleanly along the square border of the 840 m heightfield (-408..+408)
       const boxDenom = Math.max(Math.abs(cosT), Math.abs(sinT), 1e-4);
       const innerR = (TERRAIN_HALF_SPAN - 14) / boxDenom;
       const outerR = 4150;
@@ -139,7 +143,6 @@ export function createFarRidgesAndTowers(
       const wx = cosT * r;
       const wz = sinT * r;
       let wy = sampleFarRidgeHeight(wx, wz, heightfield);
-      // Tuck the innermost seam 0.45 m slightly beneath the hero terrain border to guarantee zero Z-fighting
       if (ir === 0) wy -= 0.45;
       positions.push(wx, wy, wz);
     }
@@ -163,18 +166,22 @@ export function createFarRidgesAndTowers(
   ridgeGeom.computeVertexNormals();
   ridgeGeom.computeBoundingSphere();
 
-  // TSL forested-alpine ridge shader: deep spruce-pine slopes -> dark alpine slate-granite crags
+  // TSL forested-alpine ridge shader: chiseled sunlit granite facets & deep spruce-pine slopes
   const ridgeMat = disposables.track(
-    new THREE.MeshStandardNodeMaterial({ roughness: 0.94, metalness: 0.0 }),
+    new THREE.MeshStandardNodeMaterial({ roughness: 0.92, metalness: 0.0 }),
   );
   ridgeMat.colorNode = Fn(() => {
     const y = positionWorld.y;
     const slope = clamp(float(1.0).sub(normalWorld.y), 0.0, 1.0);
     const strata = sin(
       positionWorld.y
-        .mul(0.065)
-        .add(cos(positionWorld.x.mul(0.006).add(positionWorld.z.mul(0.005))).mul(2.8)),
+        .mul(0.085)
+        .add(cos(positionWorld.x.mul(0.007).add(positionWorld.z.mul(0.006))).mul(3.2)),
     )
+      .mul(0.5)
+      .add(0.5);
+    const facet = sin(positionWorld.x.mul(0.024).sub(positionWorld.z.mul(0.019)))
+      .mul(cos(positionWorld.x.mul(0.017).add(positionWorld.z.mul(0.027))))
       .mul(0.5)
       .add(0.5);
     const canopyPatch = sin(positionWorld.x.mul(0.011).sub(positionWorld.z.mul(0.009)))
@@ -182,24 +189,40 @@ export function createFarRidgesAndTowers(
       .mul(0.5)
       .add(0.5);
 
-    // Rich boreal conifer forest albedo (physically calibrated linear values matching hero terrain)
-    const darkConifer = vec3(0.038, 0.062, 0.042);
-    const midConifer = vec3(0.068, 0.098, 0.062);
+    const darkConifer = vec3(0.036, 0.06, 0.04);
+    const midConifer = vec3(0.066, 0.096, 0.06);
     const forestCol = mix(darkConifer, midConifer, canopyPatch);
 
-    // Cool alpine gneiss/granite on steeper facets & high alpine peaks (> 185 m)
-    const darkGranite = vec3(0.095, 0.105, 0.118);
-    const paleGranite = vec3(0.21, 0.225, 0.242);
-    const rockCol = mix(darkGranite, paleGranite, strata.mul(0.65).add(0.18));
+    const darkGranite = vec3(0.085, 0.095, 0.108);
+    const paleGranite = vec3(0.225, 0.24, 0.258);
+    const rockCol = mix(darkGranite, paleGranite, strata.mul(0.55).add(facet.mul(0.32)).add(0.1));
 
     const rockWeight = clamp(
-      smoothstep(float(0.18), float(0.42), slope).add(
-        smoothstep(float(180.0), float(330.0), y).mul(0.82),
+      smoothstep(float(0.15), float(0.38), slope).add(
+        smoothstep(float(165.0), float(310.0), y).mul(0.85),
       ),
       0.0,
       1.0,
     );
     return mix(forestCol, rockCol, rockWeight);
+  })();
+
+  // Procedural chiseled rocky facet normal perturbation on distant mountain faces
+  ridgeMat.normalNode = Fn(() => {
+    const slope = clamp(float(1.0).sub(normalWorld.y), 0.0, 1.0);
+    const rockAmt = smoothstep(float(0.12), float(0.42), slope).mul(0.38);
+    const gx = cos(positionWorld.x.mul(0.031).add(positionWorld.y.mul(0.048)))
+      .mul(0.6)
+      .add(sin(positionWorld.z.mul(0.053).sub(positionWorld.x.mul(0.041))).mul(0.4))
+      .mul(rockAmt);
+    const gz = sin(positionWorld.z.mul(0.033).add(positionWorld.y.mul(0.044)))
+      .mul(0.6)
+      .add(cos(positionWorld.x.mul(0.049).add(positionWorld.z.mul(0.037))).mul(0.4))
+      .mul(rockAmt);
+    const perturbed = normalize(
+      vec3(normalWorld.x.add(gx), normalWorld.y, normalWorld.z.add(gz)),
+    );
+    return normalize(transformNormalToView(perturbed));
   })();
 
   const ridgeMesh = new THREE.Mesh(ridgeGeom, ridgeMat);
@@ -209,7 +232,6 @@ export function createFarRidgesAndTowers(
   group.add(ridgeMesh);
 
   // 2. Three very slender distant architectural towers on the northern ridge (~1.6 km away, Z ~ -1600 m)
-  // Quiet graceful silhouettes in cool dark brushed slate-mineral (never glowing white at night).
   const towerMat = disposables.track(
     new THREE.MeshStandardNodeMaterial({ color: 0x454d54, roughness: 0.68, metalness: 0.18 }),
   );
@@ -241,7 +263,6 @@ export function createFarRidgesAndTowers(
     tower.layers.enable(REFLECTION_LAYER);
     group.add(tower);
 
-    // Delicate warm-white aviation point at summit (visible strictly at night)
     const beacon = new THREE.Mesh(beaconGeom, beaconMat);
     beacon.position.set(spec.x, baseY + spec.height + 0.2, spec.z);
     beacon.layers.enable(REFLECTION_LAYER);

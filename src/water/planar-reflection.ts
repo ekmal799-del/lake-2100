@@ -57,10 +57,17 @@ export class PlanarReflectionPass {
     const useRg11b10 = renderer.hasFeature('rg11b10ufloat-renderable');
 
     this.formatLabel = useRg11b10 ? 'rg11b10ufloat' : 'rgba16float';
+    const depthTexture = new THREE.DepthTexture(this.currentWidth, this.currentHeight);
+    depthTexture.type = THREE.FloatType;
+    depthTexture.minFilter = THREE.NearestFilter;
+    depthTexture.magFilter = THREE.NearestFilter;
+    depthTexture.name = 'Lake / PlanarReflectionDepth';
+
     this.renderTarget = new THREE.RenderTarget(this.currentWidth, this.currentHeight, {
       format: useRg11b10 ? THREE.RGBFormat : THREE.RGBAFormat,
       type: useRg11b10 ? THREE.UnsignedInt101111Type : THREE.HalfFloatType,
       depthBuffer: true,
+      depthTexture,
       generateMipmaps: false,
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
@@ -82,6 +89,10 @@ export class PlanarReflectionPass {
 
   getTexture(): THREE.Texture {
     return this.renderTarget.texture;
+  }
+
+  getDepthTexture(): THREE.DepthTexture {
+    return this.renderTarget.depthTexture as THREE.DepthTexture;
   }
 
   getClipMode(): ReflectionClipMode {
@@ -175,6 +186,7 @@ export class PlanarReflectionPass {
   }
 
   dispose(): void {
+    this.renderTarget.depthTexture?.dispose();
     this.renderTarget.dispose();
     this.fallbackReflectionMaterial.dispose();
   }

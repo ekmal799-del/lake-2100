@@ -16,7 +16,7 @@ export const QUALITY_CONFIG: GraphicsModeConfig = {
   csmMapSizes: [2048, 1536, 1024, 1024],
   csmMaxFar: 320,
   csmCachedFromCascade: 2,
-  reflectionScale: 0.5,
+  reflectionScale: 0.58,
   shadowUpdateIntervalFrames: 4,
   stressTargets: {
     mainTriangles: 2_380_000,

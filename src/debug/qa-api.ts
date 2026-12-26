@@ -30,6 +30,13 @@ export interface QaDebugApi {
   readonly setTime: (hours: number) => void;
   readonly setWeather: (weather: WeatherId) => void;
   readonly setView: (viewId: number) => void;
+  readonly setCameraPose: (
+    pos: readonly [number, number, number],
+    lookAt: readonly [number, number, number],
+    fov?: number,
+  ) => void;
+  readonly setTaauBypass: (bypass: boolean) => void;
+  readonly setReflectionSunDisc: (visible: boolean) => void;
   readonly renderFramesAsync: (count: number) => Promise<void>;
   readonly runModeSwitchLeakTest: (iterations: number) => Promise<{
     beforeTextures: number;
@@ -50,6 +57,7 @@ declare global {
 
 export interface QaApiDeps {
   readonly renderEngine: RenderEngine;
+  readonly camera: THREE.PerspectiveCamera;
   readonly pacer: FramePacer;
   readonly lakeWorld: LakeWorldHandle;
   readonly getErrors: () => readonly string[];
@@ -62,6 +70,8 @@ export interface QaApiDeps {
   readonly onSetTime: (hours: number) => void;
   readonly onSetWeather: (weather: WeatherId) => void;
   readonly onSetView: (viewId: number) => void;
+  readonly onSetCameraPose: () => void;
+  readonly onSetReflectionSunDisc: (visible: boolean) => void;
   readonly onPrepareCaptureFrame: () => void;
   readonly onActivateSceneAndMode: (
     scene: BenchmarkSceneKind,
@@ -106,6 +116,18 @@ export function registerQaDebugApi(deps: QaApiDeps): void {
     setTime: (hours) => deps.onSetTime(hours),
     setWeather: (weather) => deps.onSetWeather(weather),
     setView: (viewId) => deps.onSetView(viewId),
+    setCameraPose: (pos, lookAt, fov) => {
+      deps.onSetCameraPose();
+      if (fov !== undefined) {
+        deps.camera.fov = fov;
+        deps.camera.updateProjectionMatrix();
+      }
+      deps.camera.position.set(pos[0], pos[1], pos[2]);
+      deps.camera.lookAt(lookAt[0], lookAt[1], lookAt[2]);
+      deps.camera.updateMatrixWorld();
+    },
+    setTaauBypass: (bypass) => renderEngine.setTaauBypass(bypass),
+    setReflectionSunDisc: (visible) => deps.onSetReflectionSunDisc(visible),
     renderFramesAsync: async (count: number) => {
       const n = Math.max(1, Math.min(24, Math.round(count)));
       for (let i = 0; i < n; i += 1) {

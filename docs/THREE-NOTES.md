@@ -158,7 +158,7 @@ Verified in `node_modules/three/src/nodes/utils/ReflectorNode.js`, `NodeMaterial
   - **Clipping policy:**
     1. Set `clipGroup.enabled = true` ONLY during the reflection pass (restored to `false` immediately after) so devices with `clip-distances` clip purely in the vertex shader with zero fragment `discard`.
     2. When `clip-distances` is absent, set `scene.overrideMaterial` to a dedicated reflection-only material variant during the reflection pass so clipping stays strictly isolated to reflection-only shaders — **no main-pass material ever contains a `Discard()` clipping branch.**
-  - Run at configurable reduced resolution (`0.35×` of internal in Performance, `0.50×` of internal in Quality) in `rg11b10ufloat` when supported.
+  - Run at configurable reduced resolution (`0.45×` of internal in Performance, `0.58×` of internal in Quality) in `rg11b10ufloat` when supported, paired with a `FloatType` `DepthTexture` for post-TAAU sun occlusion and edge-aware 5-tap silhouette anti-aliasing.
 
 ---
 
@@ -222,7 +222,14 @@ Verified in `node_modules/three-mesh-bvh/src/index.d.ts`:
 3. **Zero-Allocation `TAAUNode` History Reset on Instant Time/View Jumps (`src/render/pipeline.ts`):**
    - `TAAUNode`'s `thinFeature` depth lock evaluates frame-to-frame depth change; when a stationary camera jumps abruptly from Noon to Night (or teleports between fixed views), locked bright horizon edges can bleed across frames.
    - **Verified fix:** Wrap `taauNode._reprojection.needsHistoryReset` with a one-shot boolean flag (`RenderEngine.resetTaauHistory()`) that returns `true` for one frame to cleanly re-seed history via `_seedMaterial` with zero allocations or shader recompilation.
-4. **`SkyMesh` Linear HDR Exposure & Grazing Alpine CSM Margins (`src/sky-weather/solar.ts`, `src/render/shadows.ts`):**
+4. **`SkyMesh` Linear HDR Exposure & Heightfield Terrain Self-Shadowing (`src/sky-weather/solar.ts`, `src/render/shadows.ts`, `src/render/heightfield-shadow.ts`):**
    - Three.js `r188` `SkyMesh` emits physically scaled linear HDR radiance requiring lower camera exposure (`~0.44` noon, `~0.58` morning, `~0.70` dawn/dusk, `~0.98` night) and restrained `scene.environmentIntensity` (`0.28–0.38`) so PMREM IBL does not wash out shadowed mountain slopes.
-   - Across an `840 m` alpine basin at low morning sun angles (`10°–16°`), `CSMShadowNode` requires `lightMargin = 260`, `shadow.camera.far = 650`, and `fade = true` to avoid vertical cascade-frustum cutoff seams on flanking hillsides.
+   - `material.receivedShadowNode` inside `CSMShadowNode` only executes for cascades within `csmMaxFar`; it does not run beyond `maxFar`. Overriding `CachedCSMShadowNode.setup(builder)` and multiplying the `vec4` output of `super.setup(builder)` once per pixel by a 9-step `512×512` `R16Float` heightfield raymarch (`buildHeightfieldShadowNode`) applies crisp, frustum-seam-free 24-hour alpine terrain shadows across the entire `840 m` basin on direct directional light only (preserving Hemisphere/PMREM ambient 100%) while allowing all 36 high-detail terrain chunks to disable `castShadow` and tighten CSM `lightMargin` to `95 m` / `camera.far` to `380 m`.
+   - `THREE.DataTexture(uint16HalfArray, 512, 512, THREE.RedFormat, THREE.HalfFloatType)` maps directly to `GPUTextureFormat.R16Float` (`WebGPUTextureUtils.js:1739`, `512 KB` VRAM), which is universally linear-filterable in WebGPU without 16-bit byte-split seams.
+5. **Readable Reversed-Depth Attachment on `PlanarReflectionPass` (`src/water/planar-reflection.ts`):**
+   - With `reversedDepthBuffer: true`, attaching `new THREE.DepthTexture(w, h, THREE.FloatType)` (`minFilter = magFilter = THREE.NearestFilter`) to the planar reflection `RenderTarget` exposes scene reflection depth to TSL via `.load(ivec2(...))` (never `.sample()`). `SkyMesh` writes exact `0.0` reversed depth while hills and `4.15 km` far ridges write `> 8.6e-6`, so `step(depth, 0.000002)` cleanly separates open sky from mountain/architecture/foliage occluders. Always call `depthTexture.dispose()` explicitly on resize/dispose.
+6. **`TAAUNode` Reflected Sun Disc Ghosting & Post-TAAU Analytic Pass (`src/water/reflected-sun-pass.ts`, `src/water/water-waves.ts`):**
+   - Verified empirically (A/B capture): `SkyMesh` emits linear HDR sun radiance up to `60,800` (`SkyMesh.js:424`). Inside `PlanarReflectionPass`, the reflected disc travels across the lake at mirror-ray angular velocity rather than water-surface velocity; on flat water depth (`|closestDepth - previousDepth| < 0.0005`), `TAAUNode` enables `canLock` (`TAAUNode.js:582`), and bright ridge/ripple contrast drives `thinFeature` `lock → 1.0`, bypassing `clipAABB` and trailing a fainter ghost sun disc via `flickerReduction` until motion stops.
+   - **Verified fix:** Set `sky.showSunDisc = 0` during `PlanarReflectionPass` and evaluate the reflected sun disc analytically at full output resolution **after `TAAUNode` and before AgX tone mapping**, sharing the exact 5-octave `evalLakeWaveNormal` wave field (`src/water/water-waves.ts`), scene-depth foreground occlusion, and a 3×3 Gaussian PCF sky-visibility test against `PlanarReflectionPass`'s `DepthTexture`.
+
 

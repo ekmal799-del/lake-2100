@@ -1,6 +1,11 @@
 import * as THREE from 'three/webgpu';
+import { vec4 } from 'three/tsl';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import type { GraphicsModeConfig } from '../config/types.ts';
+import {
+  buildHeightfieldShadowNode,
+  type HeightfieldShadowConfig,
+} from './heightfield-shadow.ts';
 
 interface ShadowPassMetrics {
   triangles: number;
@@ -20,11 +25,15 @@ interface CsmInternalAccess {
  * Cascaded Shadow Map node extending Three.js r188 CSMShadowNode with:
  * - Per-cascade map sizes from typed mode configs (e.g. 2048/1536/1024/1024 in Quality)
  * - Staggered caching of distant cascades (cascade >= csmCachedFromCascade)
+ * - Optional 24-hour heightfield raymarched mountain self-shadowing multiplied once per pixel
+ *   directly into directional-light visibility across all distances (0..840 m), freeing CSM
+ *   from rendering 36 high-detail terrain chunks (~95%+ shadow geometry savings)
  * - Exact separate shadow-pass triangle & draw call telemetry
  */
 export class CachedCSMShadowNode extends CSMShadowNode {
   private readonly cachedFromCascade: number;
   private readonly updateIntervalFrames: number;
+  private readonly heightShadowConfig: HeightfieldShadowConfig | null;
   private readonly lastCamPos = new THREE.Vector3(Infinity, Infinity, Infinity);
   private readonly lastLightDir = new THREE.Vector3();
   private readonly tmpLightDir = new THREE.Vector3();
@@ -33,16 +42,22 @@ export class CachedCSMShadowNode extends CSMShadowNode {
   private instrumented = false;
   private readonly frameShadowMetrics: ShadowPassMetrics = { triangles: 0, drawCalls: 0 };
 
-  constructor(light: THREE.DirectionalLight, config: GraphicsModeConfig) {
+  constructor(
+    light: THREE.DirectionalLight,
+    config: GraphicsModeConfig,
+    heightShadowConfig: HeightfieldShadowConfig | null = null,
+  ) {
     super(light, {
       cascades: config.csmCascades,
       maxFar: config.csmMaxFar,
       mode: 'practical',
-      lightMargin: 260,
+      // Tighter lightMargin when heightfield raymarching handles distant hills -> sharper near CSM texels
+      lightMargin: heightShadowConfig ? 95 : 260,
     });
     this.fade = true;
     this.cachedFromCascade = config.csmCachedFromCascade;
     this.updateIntervalFrames = config.shadowUpdateIntervalFrames;
+    this.heightShadowConfig = heightShadowConfig;
 
     // Configure per-cascade map sizes & caching policy
     for (let i = 0; i < this.lights.length; i += 1) {
@@ -54,7 +69,7 @@ export class CachedCSMShadowNode extends CSMShadowNode {
       shadow.bias = -0.0004;
       shadow.normalBias = 0.03;
       shadow.camera.near = 1;
-      shadow.camera.far = 650;
+      shadow.camera.far = heightShadowConfig ? 380 : 650;
       shadow.autoUpdate = i < this.cachedFromCascade;
       shadow.needsUpdate = true;
     }
@@ -76,6 +91,11 @@ export class CachedCSMShadowNode extends CSMShadowNode {
   override setup(builder: THREE.NodeBuilder): THREE.Node | null | undefined {
     const result = super.setup(builder);
     this.instrumentShadowNodes();
+    if (result && this.heightShadowConfig) {
+      const csmVec = result as unknown as THREE.Node<'vec4'>;
+      const terrainShadow = buildHeightfieldShadowNode(this.heightShadowConfig, false);
+      return vec4(csmVec.rgb.mul(terrainShadow), csmVec.a);
+    }
     return result;
   }
 
@@ -106,7 +126,7 @@ export class CachedCSMShadowNode extends CSMShadowNode {
 
     this.tmpLightDir.subVectors(light.target.position, light.position).normalize();
     const sunChanged = this.tmpLightDir.distanceToSquared(this.lastLightDir) > 0.00002;
-    const camMovedFar = cam ? cam.position.distanceToSquared(this.lastCamPos) > 16.0 : true;
+    const camMovedFar = cam ? cam.position.distanceToSquared(this.lastCamPos) > 25.0 : true;
     this.frameCounter += 1;
 
     const refreshCached =

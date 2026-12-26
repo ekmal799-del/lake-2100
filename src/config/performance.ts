@@ -16,7 +16,7 @@ export const PERFORMANCE_CONFIG: GraphicsModeConfig = {
   csmMapSizes: [1024, 1024, 1024],
   csmMaxFar: 220,
   csmCachedFromCascade: 2,
-  reflectionScale: 0.35,
+  reflectionScale: 0.45,
   shadowUpdateIntervalFrames: 6,
   stressTargets: {
     mainTriangles: 1_140_000,
