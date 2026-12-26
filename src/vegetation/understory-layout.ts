@@ -7,6 +7,8 @@ export interface CanopyMap {
   readonly data: Uint8Array;
   readonly size: number;
   readonly halfSpan: number;
+  /** Bytes per cell; crown cover is the first of them. */
+  readonly stride: number;
 }
 
 export interface UnderstoryGround {
@@ -145,7 +147,7 @@ export function plantUnderstory(
   const shadeAt = (x: number, z: number): number => {
     const cx = Math.floor(((x + canopy.halfSpan) / (canopy.halfSpan * 2)) * canopy.size);
     const cz = Math.floor(((z + canopy.halfSpan) / (canopy.halfSpan * 2)) * canopy.size);
-    return (canopy.data[cz * canopy.size + cx] ?? 0) / 255;
+    return (canopy.data[(cz * canopy.size + cx) * canopy.stride] ?? 0) / 255;
   };
   const cell = 1 / Math.sqrt(density.full);
   const share = density.sparse / density.full;

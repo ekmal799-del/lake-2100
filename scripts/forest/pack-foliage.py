@@ -2,7 +2,7 @@
 """
 Packs CC0 plant scans (Poly Haven, ambientCG; see ASSETS.md) into the KTX2 texture arrays of the forest.
 
-Usage: python3 scripts/forest/pack-foliage.py <source-dir>
+Usage: python3 scripts/forest/pack-foliage.py <source-dir> [plants|trees]
   <source-dir>/polyhaven/<asset>__<map>.(png|jpg) and <source-dir>/ambientcg/<asset>/ as fetched by
   fetch-sources.py. Needs numpy, Pillow and KTX-Software 4.4 (KTX_BIN, default `ktx` on PATH).
 
@@ -145,18 +145,22 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     WORK.mkdir(parents=True, exist_ok=True)
     order = [*[n for n, _, _ in FOLIAGE], *BARK]
+    only = sys.argv[2] if len(sys.argv) > 2 else ""
+    trees, plants = only != "plants", only != "trees"
     with cf.ProcessPoolExecutor(os.cpu_count()) as ex:
-        jobs = [ex.submit(bake_foliage, (n, src, l, True)) for n, _, l in FOLIAGE]
-        jobs += [ex.submit(bake_foliage, (n, src, l, False)) for n, _, l in UNDER]
-        jobs += [ex.submit(bake_bark, (n, src)) for n in BARK]
+        jobs = [ex.submit(bake_foliage, (n, src, l, True)) for n, _, l in FOLIAGE if trees]
+        jobs += [ex.submit(bake_foliage, (n, src, l, False)) for n, _, l in UNDER if plants]
+        jobs += [ex.submit(bake_bark, (n, src)) for n in BARK if trees]
         done = {r[0]: r for r in (j.result() for j in jobs)}
     # Colour uses the supercompressed BasisLZ codec (a quarter of the UASTC download at no visible loss on
     # leaves); the normal/roughness/transmission data needs independent channels, hence UASTC.
     colour = ["--encode", "basis-lz", "--clevel", "2", "--qlevel", os.environ.get("FOREST_QUALITY", "200")]
     data = ["--encode", "uastc", "--uastc-quality", "2", "--uastc-rdo", "--uastc-rdo-l", "0.75", "--zstd", "19"]
-    print(encode(OUT / "tree-albedo.ktx2", [done[n][1] for n in order], True, colour))
-    print(encode(OUT / "tree-detail.ktx2", [done[n][2] for n in order], False, data))
-    print(encode(OUT / "plant-albedo.ktx2", [done[n][1] for n, _, _ in UNDER], True, colour))
+    if trees:
+        print(encode(OUT / "tree-albedo.ktx2", [done[n][1] for n in order], True, colour))
+        print(encode(OUT / "tree-detail.ktx2", [done[n][2] for n in order], False, data))
+    if plants:
+        print(encode(OUT / "plant-albedo.ktx2", [done[n][1] for n, _, _ in UNDER], True, colour))
 
 
 if __name__ == "__main__":

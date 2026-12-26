@@ -33,6 +33,7 @@ import {
 import { CANOPY_LIGHT } from '../vegetation/canopy-light.ts';
 import { uTemporalLodBias } from '../render/texture-lod.ts';
 import { evalUnderwaterCaustics } from '../water/water-waves.ts';
+import { GroundNodeMaterial } from './ground-node-material.ts';
 import { TERRAIN_HALF_SPAN, TERRAIN_WORLD_SPAN } from './terrain-height.ts';
 
 export interface TerrainGroundTextureArrays {
@@ -113,7 +114,7 @@ export async function createTerrainMaterial(
     wtex.needsUpdate = true;
   }
 
-  const material = new THREE.MeshStandardNodeMaterial({
+  const material = new GroundNodeMaterial({
     roughness: 1.0,
     metalness: 0.0,
   });
@@ -194,16 +195,19 @@ export async function createTerrainMaterial(
     return mix(nNear, nFar, distBlend);
   };
 
+  // Metres per tile follow the size of the needles, moss and pebbles in the scans
+  const SCALE = [0.42, 0.3, 0.34, 0.3] as const;
+
   // Triplanar weights for steep alpine rock cliffs (layer 4) so vertical faces NEVER stretch
   const triW = pow(abs(macroN), vec3(4.0));
   const triNorm = triW.div(max(triW.x.add(triW.y).add(triW.z), float(0.0001)));
   const rockScale = float(0.11);
   const rockLayer = int(4);
 
-  const o0 = sampleDualOrm(0, 0.28);
-  const o1 = sampleDualOrm(1, 0.24);
-  const o2 = sampleDualOrm(2, 0.34);
-  const o3 = sampleDualOrm(3, 0.3);
+  const o0 = sampleDualOrm(0, SCALE[0]);
+  const o1 = sampleDualOrm(1, SCALE[1]);
+  const o2 = sampleDualOrm(2, SCALE[2]);
+  const o3 = sampleDualOrm(3, SCALE[3]);
   const o4 = texture(ormArr, positionWorld.zy.mul(rockScale))
     .depth(rockLayer)
     .rgb.mul(triNorm.x)
@@ -216,13 +220,16 @@ export async function createTerrainMaterial(
   const pathMask = splat.b;
   const y = positionWorld.y;
   const slope = clamp(float(1.0).sub(macroN.y), 0.0, 1.0);
-  const canopy = canopyTexture ? texture(canopyTexture, worldUv).r : float(0.0);
+  // R: crowns overhead, G: undergrowth on the ground
+  const cover = canopyTexture ? texture(canopyTexture, worldUv).rg : vec2(0.0);
+  const canopy = cover.r;
   // Broad organic patches (heath, meadow, bare turf) from the scanned height channel at 47 m and
   // 165 m periods; the analytic waves alone read as a regular pattern on open hillsides
   const patchTex = texture(ormArr, rotUv(positionWorld.xz, 1 / 47, 0.13, 0.57))
-    .depth(int(1))
-    .b.add(texture(ormArr, rotUv(positionWorld.zx, 1 / 165, 0.71, 0.29)).depth(int(0)).b)
-    .mul(0.5);
+    .depth(rockLayer)
+    .b.add(texture(ormArr, rotUv(positionWorld.zx, 1 / 165, 0.71, 0.29)).depth(rockLayer).b)
+    .mul(0.5)
+    .sub(0.12);
   const organicPatch = smoothstep(0.3, 0.7, patchTex);
   const patchNoise = mix(macroNoise2(positionWorld.xz), organicPatch, 0.55);
   const patchFine = macroNoise2(positionWorld.xz.mul(2.3).add(vec2(130.0, -70.0)));
@@ -276,7 +283,7 @@ export async function createTerrainMaterial(
     .mul(smoothstep(0.18, 1.4, y))
     .mul(float(1.0).sub(smoothstep(0.26, 0.48, slope)))
     .mul(float(0.95).sub(canopy.mul(0.3)))
-    .add(o1.b.mul(0.22));
+    .add(o1.b.sub(0.5).mul(0.45).add(0.11));
 
   // 0: Pine-needle forest floor across rolling woodland slopes & benches
   const forestScore = float(0.54)
@@ -284,10 +291,10 @@ export async function createTerrainMaterial(
     .add(canopy.mul(0.34))
     .mul(smoothstep(0.15, 1.6, y))
     .mul(float(1.0).sub(smoothstep(0.24, 0.46, slope)))
-    .add(o0.b.mul(0.2));
+    .add(o0.b.sub(0.5).mul(0.4).add(0.08));
 
   const maxScore = max(max(max(forestScore, mossScore), max(gravelScore, mudScore)), rockScore);
-  const sharpness = float(0.28);
+  const sharpness = float(0.17);
   const rw0 = max(forestScore.sub(maxScore.sub(sharpness)), float(0.0));
   const rw1 = max(mossScore.sub(maxScore.sub(sharpness)), float(0.0));
   const rw2 = max(gravelScore.sub(maxScore.sub(sharpness)), float(0.0));
@@ -302,10 +309,11 @@ export async function createTerrainMaterial(
   const w4 = rw4.div(wSum);
 
   // Calibrated physically realistic linear albedos (deep boreal earth, mossy turf, clean washed alpine pebbles, dark gneiss)
-  const c0 = sampleDualAlbedo(0, 0.28).mul(vec3(1.0, 1.04, 0.84));
-  const c1 = sampleDualAlbedo(1, 0.24).mul(vec3(0.98, 1.08, 0.78));
-  const c2 = sampleDualAlbedo(2, 0.34).mul(vec3(0.76, 0.75, 0.7));
-  const c3 = sampleDualAlbedo(3, 0.3).mul(vec3(0.56, 0.56, 0.52));
+  // The litter scan is needles and leaves under trees; in the open the same relief reads as grass thatch
+  const c0 = sampleDualAlbedo(0, SCALE[0]).mul(mix(vec3(1.3, 1.62, 0.95), vec3(0.86, 0.84, 0.74), smoothstep(0.12, 0.6, canopy)));
+  const c1 = sampleDualAlbedo(1, SCALE[1]).mul(vec3(0.98, 1.08, 0.78));
+  const c2 = sampleDualAlbedo(2, SCALE[2]).mul(vec3(0.76, 0.75, 0.7));
+  const c3 = sampleDualAlbedo(3, SCALE[3]).mul(vec3(0.56, 0.56, 0.52));
   const rockTri = texture(albedoArr, positionWorld.zy.mul(rockScale))
     .bias(lodBias)
     .depth(rockLayer)
@@ -338,7 +346,9 @@ export async function createTerrainMaterial(
   // Crowns overhead take away most of the sky; near the eye the sun patches come from the shadow maps,
   // beyond their range the same map stands in for the missing tree shadows
   const canopyShade = float(1.0).sub(canopy.mul(mix(float(0.5), float(0.72), smoothstep(140.0, 300.0, camDist))));
-  const totalAo = mix(float(0.6), float(1.0), microAo).mul(cavityAo).mul(canopyShade);
+  // Plants cast no shadow maps of their own: the soil between them is darkened where they stand dense
+  const plantShade = float(1.0).sub(cover.g.mul(0.32));
+  const totalAo = mix(float(0.6), float(1.0), microAo).mul(cavityAo).mul(canopyShade).mul(plantShade);
   // What reaches the forest floor has passed through leaves: warmer and greener than open skylight
   const canopyFilter = mix(vec3(1.0), CANOPY_LIGHT, canopy);
 
@@ -416,15 +426,18 @@ export async function createTerrainMaterial(
   const glossyWet = max(shoreFilm.mul(0.88), uRainWetness.mul(0.55).mul(emergentMask));
   const emergentRough = mix(baseRough, float(0.24), glossyWet);
   material.roughnessNode = mix(emergentRough, float(0.86), submergedMask);
+  // Fibrous ground barely reflects, bare stone more, a film of water fully; shade hides part of the sky
+  const dryReflectance = w0.add(w1).mul(0.12).add(w2.add(w3).add(w4).mul(0.6));
+  material.reflectanceNode = mix(dryReflectance, float(1.0), glossyWet).mul(totalAo);
 
   // Perturbed world normal (crisp 1024x1024 eroded macro normal + stronger rocky micro relief)
   const detailFade = float(1.0).sub(smoothstep(float(85.0), float(330.0), camDist));
   const rockDetailBoost = float(1.0).add(w4.mul(0.45));
-  const detailXY = sampleDualNormalXY(0, 0.28)
+  const detailXY = sampleDualNormalXY(0, SCALE[0])
     .mul(w0)
-    .add(sampleDualNormalXY(1, 0.24).mul(w1))
-    .add(sampleDualNormalXY(2, 0.34).mul(w2))
-    .add(sampleDualNormalXY(3, 0.3).mul(w3))
+    .add(sampleDualNormalXY(1, SCALE[1]).mul(w1))
+    .add(sampleDualNormalXY(2, SCALE[2]).mul(w2))
+    .add(sampleDualNormalXY(3, SCALE[3]).mul(w3))
     .mul(detailFade.mul(0.95));
   // Rock relief is projected per axis like its albedo, so vertical faces keep crisp joints
   const rockNormalXY = (uvIn: Vec2Node) =>

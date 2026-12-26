@@ -9,7 +9,7 @@ import treeDetailUrl from '../assets/forest/tree-detail.ktx2?url';
 import type { VegetationConfig } from '../config/types.ts';
 import { DisposableRegistry } from '../core/lifecycle.ts';
 import type { ReadonlyWindState } from '../core/wind.ts';
-import { decodeLayout, type ForestLayout } from './forest-format.ts';
+import { COVER_HALF_SPAN, decodeLayout, type ForestLayout } from './forest-format.ts';
 import { ForestStones } from './forest-stones.ts';
 import { buildDeadwood, DEADWOOD_LOGS, DEADWOOD_VARIANTS } from './generator/deadwood.ts';
 import { buildTreeLibrary } from './generator/tree-builder.ts';
@@ -27,6 +27,7 @@ export interface ForestGround {
 
 const CANOPY_SIZE = 512;
 const CANOPY_HALF_SPAN = 420;
+const CANOPY_CHANNELS = 2;
 /** Undergrowth is planted a little beyond the 230 m walking radius. */
 const UNDERGROWTH_RADIUS = 250;
 const UNDERGROWTH_DENSITY = { sparse: 1.7, full: 2.6 } as const;
@@ -39,7 +40,10 @@ export async function loadForestLayout(): Promise<ForestLayout> {
   return decodeLayout(await unpacked.arrayBuffer());
 }
 
-/** Crown cover over the whole map, 0..1: shades the ground and everything growing on it. */
+/**
+ * Plant cover over the whole map, 0..1. Red: crowns, which shade the ground and everything growing on
+ * it. Green: undergrowth, which shades the soil between its stems.
+ */
 export function createCanopyTexture(layout: ForestLayout): THREE.DataTexture {
   const cover = new Float32Array(CANOPY_SIZE * CANOPY_SIZE);
   const metres = (CANOPY_HALF_SPAN * 2) / CANOPY_SIZE;
@@ -61,9 +65,16 @@ export function createCanopyTexture(layout: ForestLayout): THREE.DataTexture {
       }
     }
   }
-  const data = new Uint8Array(cover.length);
-  cover.forEach((v, i) => (data[i] = Math.round(v * 255)));
-  const tex = new THREE.DataTexture(data, CANOPY_SIZE, CANOPY_SIZE, THREE.RedFormat, THREE.UnsignedByteType);
+  const data = new Uint8Array(cover.length * CANOPY_CHANNELS);
+  const n = layout.coverSize;
+  cover.forEach((v, i) => {
+    data[i * CANOPY_CHANNELS] = Math.round(v * 255);
+    const px = Math.floor(((i % CANOPY_SIZE) + 0.5) * metres - CANOPY_HALF_SPAN + COVER_HALF_SPAN);
+    const pz = Math.floor((Math.floor(i / CANOPY_SIZE) + 0.5) * metres - CANOPY_HALF_SPAN + COVER_HALF_SPAN);
+    const planted = px >= 0 && pz >= 0 && px < n && pz < n ? (layout.density[pz * n + px] ?? 0) : 0;
+    data[i * CANOPY_CHANNELS + 1] = planted;
+  });
+  const tex = new THREE.DataTexture(data, CANOPY_SIZE, CANOPY_SIZE, THREE.RGFormat, THREE.UnsignedByteType);
   tex.name = 'Lake2100 / CanopyCover';
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
@@ -188,7 +199,7 @@ export class Forest {
         config,
       ),
     );
-    const canopyMap = { data: canopy.image.data as Uint8Array, size: CANOPY_SIZE, halfSpan: CANOPY_HALF_SPAN };
+    const canopyMap = { data: canopy.image.data as Uint8Array, size: CANOPY_SIZE, halfSpan: CANOPY_HALF_SPAN, stride: CANOPY_CHANNELS };
     const understory = registry.track(
       new UnderstorySystem(
         {
@@ -218,7 +229,7 @@ export class Forest {
     const cx = Math.round((x + CANOPY_HALF_SPAN) * scale);
     const cz = Math.round((z + CANOPY_HALF_SPAN) * scale);
     let sum = 0;
-    for (let j = -4; j <= 4; j += 2) for (let i = -4; i <= 4; i += 2) sum += data[(cz + j) * CANOPY_SIZE + cx + i] ?? 0;
+    for (let j = -4; j <= 4; j += 2) for (let i = -4; i <= 4; i += 2) sum += data[((cz + j) * CANOPY_SIZE + cx + i) * CANOPY_CHANNELS] ?? 0;
     return sum / (25 * 255);
   }
 

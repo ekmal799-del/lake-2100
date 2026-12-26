@@ -262,3 +262,20 @@ Verified in `node_modules/three-mesh-bvh/src/index.d.ts`:
 2. **`TAAUNode` needs about 110 rendered frames to settle after a history reset:** with `currentFrameWeight = 0.025`, silhouettes keep the stair-steps of the bilinear seed until then (~1.5 s at 72 fps). Judge edges only on settled frames. `PassNode` and `TAAUNode` render once per `nodeFrame.frameId`, so calling `renderFrame()` in a loop outside `requestAnimationFrame` re-presents the same frame unless `renderer._nodes.nodeFrame.update()` is called.
 3. **Mip bias for temporal upscaling (`src/render/texture-lod.ts`):** `TextureNode.bias()` (`TextureNode.js:863`) survives `.depth(layer)` and compiles to `textureSampleBias`. Ground textures use `log2(internal / output)`, and zero in the planar reflection, which is not upscaled.
 4. **Unhashed URLs + `CacheFirst` pin old assets for 30 days:** terrain files now live in `src/assets/terrain` and are imported with `?url`, so each bake gets a new filename. This matters for correctness, not only freshness: `heightfield.bin` stores heights relative to `TERRAIN_MIN_H/MAX_H`, so new code decoding an old cached file would build a wrong valley.
+
+---
+
+## 14. Phase 4 Findings (Forest: storage-fed instancing, shadows, foliage light)
+
+All read in the installed `three@0.188.0` source.
+
+1. **`CSMShadowNode` creates its cascade lights in `_init(builder)`, on the first `setup`, not in the constructor.** Map sizes, camera layers and `autoUpdate` set in a subclass constructor silently do nothing; `CachedCSMShadowNode` now applies them in an overridden `_init`. The per-cascade sizes and caching documented for Phase 3 were therefore not active before Phase 4.
+2. **Layers separate passes, so no camera may enable all of them.** `ShadowNode` keeps `shadow.camera.layers.mask` as soon as a layer above 0 is set, otherwise it copies the main camera's. Shadow-only casters live on layer `10 + cascade`, reflected trees on `REFLECTION_LAYER`. The main camera must stay on layer 0: with `layers.enableAll()` every helper mesh was drawn in the main view (`StandardDrawingPipeline.js:187` tests `object.layers` against the camera).
+3. **Shadow pass of a node material:** only `maskShadowNode || maskNode` is evaluated, and positions come from `castShadowPositionNode || positionNode`. Leaving the previous-frame sway out of `castShadowPositionNode` makes foliage shadows much cheaper.
+4. **`material.receivedShadowPositionNode` replaces the point where shadows are looked up.** A tree whose shadow is cast by a flat card looks it up in front of that card, otherwise the card's plane cuts a straight edge across its own crown.
+5. **`VelocityNode` reads `positionLocal` and `positionPrevious`.** A `positionNode` that moves vertices must also assign `positionPrevious` with the previous frame's wind, or temporal upscaling smears leaves.
+6. **Instanced drawing without `InstancedMesh`:** vertices and instances are read from storage buffers; the only vertex attribute is the instance id. `AttributeNode` warns when a geometry has no `position`, so the id attribute is registered under that name too. Storage buffers are freed only by the attribute's `dispose` event.
+7. **`lodDither` fades whole objects** (per-object uniform). Per-instance fades need their own mask with `interleavedGradientNoise`; both levels of a boundary must compare against the same noise value with opposite signs, so that together they cover every pixel exactly once.
+8. **`EnvironmentNode` filters the sky map per pixel.** Leaves evaluate it per vertex with `varying(env.context({ getUV, getTextureLevel }))` (`LeafSkyNode`).
+9. **`renderer.compileAsync(scene, camera)` skips invisible objects and the reflection, shadow and MRT variants.** `LakeWorld.warmUp` renders one hidden frame with every draw list holding one plant instead.
+10. **`TextureNode.bias()` needs a node** in the typings: `.bias(float(0.6))`.

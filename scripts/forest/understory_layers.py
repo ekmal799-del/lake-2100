@@ -48,7 +48,7 @@ def blades(src: Path) -> tuple[list[Piece], list[Piece], list[Piece]]:
     g = dict(gain=(0.94, 0.96, 0.86), sat=0.78)
     green = [cut(green_atlas, b, rotate=r, **g) for b, r in (
         ((304, 112, 376, 1864), 0), ((1104, 224, 1184, 1872), 0), ((688, 184, 776, 1856), 0), ((1488, 216, 1600, 1864), 0))]
-    dry = [cut(dry_atlas, b, gain=(0.92, 0.95, 0.90), sat=0.8) for b in (
+    dry = [cut(dry_atlas, b, gain=(0.70, 0.73, 0.68), sat=0.8) for b in (
         (1752, 40, 2008, 2048), (1368, 344, 1704, 1832), (728, 472, 840, 1496), (920, 112, 1264, 1568))]
     heads_a, heads_b = acg(src, "Foliage002"), acg(src, "Foliage003")
     h = dict(gain=(0.88, 0.86, 0.80), sat=0.85)
@@ -70,27 +70,45 @@ def blade_layer(src: Path) -> Canvas:
     return out
 
 
-def clump(rng: random.Random, picks, count: int, height: float, lean: float, width: float) -> Canvas:
+def arched_leaf(c: Canvas, x: float, y: float, length: float, angle: float, bend: float, width: float, color, shade: float, z: float) -> None:
+    """A single drooping grass leaf: narrow at its base, widest at a third, drawn out to a fine tip."""
+    pts = stem_points(x, y, length, angle, bend, 18)
+    c.stroke(pts[:7], width * 0.45, width, color, shade=shade, z=z, thickness=1.0)
+    c.stroke(pts[6:], width, 1.0, color, shade=shade, z=z, thickness=1.0)
+
+
+GREENS = ((0.33, 0.41, 0.20), (0.38, 0.45, 0.22), (0.30, 0.39, 0.22), (0.42, 0.46, 0.25))
+STRAW = ((0.52, 0.47, 0.33), (0.47, 0.43, 0.31))
+
+
+def clump(rng: random.Random, picks, count: int, height: float, lean: float, width: float, straw: float, heads=()) -> Canvas:
+    """Scanned blades a few millimetres wide standing among arching leaves, light tips over a dark foot."""
     c = Canvas(CELL, CELL)
     for i in range(count):
         depth = i / count
-        p = rng.choice(picks)
-        u = rng.gauss(0, 0.30)
-        c.paste(p, CELL * (0.5 + width * max(-0.8, min(0.8, u))), CELL * 0.99, CELL * height * rng.uniform(0.45, 1.0),
-                u * lean + rng.uniform(-0.18, 0.18), shade=0.5 + 0.55 * depth, z=depth, flip=rng.random() < 0.5,
-                width_scale=rng.uniform(1.0, 2.0))
+        u = max(-0.8, min(0.8, rng.gauss(0, 0.32)))
+        x, tall = CELL * (0.5 + width * u), CELL * height * rng.uniform(0.4, 1.0) * (1 - 0.35 * abs(u))
+        shade, a = 0.42 + 0.62 * depth, u * lean + rng.uniform(-0.2, 0.2)
+        if heads and rng.random() < 0.05:
+            c.paste(rng.choice(heads), x, CELL * 0.99, CELL * height * rng.uniform(0.85, 1.02), a * 0.6, shade=shade * 0.85, z=depth, flip=rng.random() < 0.5)
+        elif rng.random() < 0.45:
+            c.paste(rng.choice(picks), x, CELL * 0.99, tall, a, shade=shade, z=depth, flip=rng.random() < 0.5, width_scale=rng.uniform(0.3, 0.62))
+        else:
+            color = rng.choice(STRAW if rng.random() < straw else GREENS)
+            bend = (1 if a > 0 else -1) * rng.uniform(0.2, 1.3) * (0.5 + lean * 0.6)
+            arched_leaf(c, x, CELL * 0.99, tall * 1.08, a, bend, rng.uniform(5, 10), color, shade * rng.uniform(0.85, 1.1), depth)
     return c
 
 
 def clump_layer(src: Path) -> Canvas:
     """Mid-distance grass clumps: meadow, arching sedge, flowering, short turf."""
-    green, dry, heads = blades(src)
+    green, _, heads = blades(src)
     rng = random.Random(83)
     cells = [
-        clump(rng, [*green, *green, dry[1], dry[3]], 95, 0.95, 0.55, 0.40),
-        clump(rng, [*green, dry[1]], 85, 0.84, 1.15, 0.24),
-        clump(rng, [*green, *green, *dry, *heads, *heads], 90, 0.97, 0.45, 0.42),
-        clump(rng, [*green, *green, *green, *dry], 150, 0.62, 0.7, 0.46),
+        clump(rng, green, 260, 0.95, 0.55, 0.40, 0.10),
+        clump(rng, green, 230, 0.90, 1.05, 0.24, 0.06),
+        clump(rng, green, 240, 0.93, 0.45, 0.42, 0.18, heads),
+        clump(rng, green, 330, 0.62, 0.7, 0.46, 0.12),
     ]
     out = Canvas(SIZE, SIZE)
     for i, c in enumerate(cells):
@@ -145,7 +163,7 @@ def herb_layer(src: Path) -> Canvas:
 
 def reed_layer(src: Path) -> Canvas:
     """Four 256 px columns, 2.4 m tall: leafy reed, taller flowering reed, last year's straw, young shoot."""
-    green, dry, heads = blades(src)
+    _, _, heads = blades(src)
     out = Canvas(SIZE, SIZE)
     col = SIZE // 4
     for i in range(4):
@@ -156,21 +174,18 @@ def reed_layer(src: Path) -> Canvas:
         stem = stem_points(col / 2, SIZE * 0.995, SIZE * height, rng.uniform(-0.02, 0.02), rng.uniform(-0.05, 0.05), 24)
         color = (0.56, 0.49, 0.36) if straw else (0.40, 0.46, 0.26)
         c.stroke(stem, 11, 5, color, shade=0.95, z=0.3)
-        leaves = (13, 11, 5, 11)[i]
+        leaves = (12, 10, 5, 10)[i]
         for k in range(leaves):
-            t = 0.22 + 0.74 * k / leaves
-            side = 1 if k % 2 else -1
+            t = 0.2 + 0.74 * (k + rng.uniform(-0.3, 0.3)) / leaves
+            side = 1 if rng.random() < (0.8 if k % 2 else 0.2) else -1
             x, y, head = along(stem, t)
-            length = SIZE * rng.uniform(0.17, 0.24)
-            a = head + side * math.radians(rng.uniform(14, 58))
-            p = rng.choice(dry[1:] if straw else green)
-            c.paste(p, x, y, length, a, shade=rng.uniform(0.75, 1.1), z=0.5 + rng.uniform(0, 0.4), flip=side < 0,
-                    width_scale=rng.uniform(1.2, 1.9))
+            arched_leaf(c, x, y, SIZE * rng.uniform(0.11, 0.2), head + side * rng.uniform(0.25, 0.75), side * rng.uniform(0.5, 1.7),
+                        rng.uniform(9, 15), rng.choice(STRAW if straw or rng.random() < 0.08 else GREENS), rng.uniform(0.75, 1.12), 0.5 + rng.uniform(0, 0.4))
         if i in (1, 2):
             x, y, head = along(stem, 0.97)
-            for k in range(5):
-                c.paste(heads[k % 2], x, y + 60, SIZE * rng.uniform(0.17, 0.22), head + rng.uniform(-0.22, 0.30),
-                        shade=0.72, z=1.0, tint=(0.66, 0.64, 0.68), width_scale=1.5)
+            for k in range(4):
+                c.paste(heads[k % 2], x, y + 24, SIZE * rng.uniform(0.10, 0.15), head + rng.uniform(-0.10, 0.20),
+                        shade=0.8, z=1.0, tint=(0.60, 0.70, 0.86), width_scale=0.95)
         place(out, c, i * col, 0)
     return out
 

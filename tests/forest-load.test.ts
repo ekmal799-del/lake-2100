@@ -20,7 +20,7 @@ const uniforms = new PlantUniforms();
 const canopyTexture = createCanopyTexture(layout);
 const planted = plantUnderstory(
   layout,
-  { data: canopyTexture.image.data as Uint8Array, size: canopyTexture.image.width, halfSpan: 420 },
+  { data: canopyTexture.image.data as Uint8Array, size: canopyTexture.image.width, halfSpan: 420, stride: 2 },
   ground,
   { sparse: 1.7, full: 2.6 },
   250,
@@ -66,6 +66,17 @@ function forestPoses(): Pose[] {
   return poses;
 }
 
+/** Eye-level poses around the site of the main building, which will bring its own triangles. */
+function buildingPoses(): Pose[] {
+  return [[-40, 70], [-20, 70], [0, 70], [-40, 82], [-20, 82], [0, 82]].flatMap(([x = 0, z = 0]) =>
+    Array.from({ length: 8 }, (_, d) => {
+      const y = ground.sampleHeight(x, z) + 1.7;
+      const yaw = (d * Math.PI) / 4;
+      return { name: `building (${x}, ${z}) @${d}`, position: [x, y, z], lookAt: [x + Math.cos(yaw), y, z + Math.sin(yaw)], fov: 60 } as const;
+    }),
+  );
+}
+
 function measure(mode: GraphicsModeConfig, pose: Pose): { main: number; reflection: number; shadow: number; ground: number; instances: number[] } {
   const camera = new THREE.PerspectiveCamera(pose.fov, 3392 / 2400, 0.1, 8000);
   camera.position.set(...pose.position);
@@ -106,6 +117,14 @@ describe('Forest geometry stays inside the Section 9 budgets', () => {
       expect(Math.max(...rows.map((r) => r.reflection))).toBeLessThan(reflection);
       expect(Math.max(...rows.map((r) => r.shadow))).toBeLessThan(shadow);
       expect(Math.max(...rows.map((r) => r.ground))).toBeLessThan(undergrowth);
+    });
+
+    it(`${mode.id}: leaves room for the main building`, () => {
+      trees.setConfig(mode.vegetation);
+      understory.setConfig(mode.vegetation);
+      const loads = buildingPoses().map((pose) => measure(mode, pose)).map((r) => r.main + r.ground);
+      if (process.env.FOREST_LOAD_REPORT) process.stdout.write(`${mode.id} at the building: ${(Math.max(...loads) / 1e3).toFixed(0)}k\n`);
+      expect(Math.max(...loads)).toBeLessThan(mode.id === 'performance' ? 400e3 : 980e3);
     });
   }
 });

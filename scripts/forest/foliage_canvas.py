@@ -160,7 +160,16 @@ class Canvas:
 
     def stroke(self, pts, w0: float, w1: float, color, shade=1.0, z=0.0, thickness=3.0) -> None:
         """Tapered round stem through points; colour in sRGB 0..1."""
-        img = Image.new("L", (self.w, self.h), 0)
+        # Drawn on a patch around the stem: a clump has hundreds of blades
+        margin = int(max(w0, w1)) + 2
+        ox = max(0, int(min(p[0] for p in pts)) - margin)
+        oy = max(0, int(min(p[1] for p in pts)) - margin)
+        pw = min(self.w, int(max(p[0] for p in pts)) + margin) - ox
+        ph = min(self.h, int(max(p[1] for p in pts)) + margin) - oy
+        if pw <= 0 or ph <= 0:
+            return
+        pts = [(px - ox, py - oy) for px, py in pts]
+        img = Image.new("L", (pw, ph), 0)
         d = ImageDraw.Draw(img)
         n = len(pts)
         for i in range(n - 1):
@@ -176,7 +185,7 @@ class Canvas:
         soft = np.asarray(img.crop(bbox).filter(ImageFilter.GaussianBlur(max(1.0, w0 * 0.3))), np.float32) / 255.0
         rgb = srgb_to_linear(np.array(color, np.float32)) * shade
         rgb = np.ones(alpha.shape + (3,), np.float32) * rgb * (0.55 + 0.6 * soft[..., None])
-        self._over(y0, y1, x0, x1, rgb, alpha, z, thickness)
+        self._over(oy + y0, oy + y1, ox + x0, ox + x1, rgb, alpha, z, thickness)
 
     def downsample(self, k: int) -> "Canvas":
         def box(x):

@@ -53,14 +53,23 @@ Main-view triangles are budgeted against Section 9 (`≤1.2M` Performance, `≤2
 | Terrain + Stream + Far Ridges + 3 Towers | `24` | `180,000` | `32` | `320,000` | Chunked distance-LOD terrain (5-material single splat shader) + low-poly far ridge ring |
 | Main Building Exterior & Interior (visible via glass / inside) | `55` | `280,000` | `85` | `620,000` | `BundleGroup` static batches, shared atlased materials, room-portal culling when exterior |
 | 6 Satellite Dwellings + Robot Shelter + Path/Boardwalk/Bridge | `22` | `75,000` | `32` | `140,000` | Instanced planks/posts/stepping stones + merged per-dwelling shells |
-| Trees (5+ species × 4+ individuals, near geometry + far impostors + dead wood) | `45` | `360,000` | `65` | `780,000` | Instanced per species-variant (`InstancedMesh` / `BatchedMesh`), GPU frustum/distance culling, octahedral impostors beyond ~90–140 m with `lodDither` |
-| Undergrowth (ferns, shrubs, grass, shoreline reeds, leaf litter, stones) | `24` | `175,000` | `36` | `420,000` | GPU-instanced density patches culled beyond 45 m (Perf) / 75 m (Qual), zero shadow casting |
+| Trees (6 living species + dead trees, 4 individuals each, three geometry levels + far cards, fallen wood) | `5` | `500,000` | `5` | `1,000,000` | One instanced draw per detail level, fed from storage buffers; CPU culling by 28 m cells. Shadow casters: `≤ 200,000` / `≤ 560,000` over all cascades; reflection `≤ 90,000` / `≤ 180,000` |
+| Undergrowth (meadow, sedge, fern, bilberry, willow, nettle, herbs, litter, moss, reeds, stones) | `5` | `200,000` | `5` | `480,000` | Two detail levels, culled beyond 45 m (Perf) / 75 m (Qual), zero shadow casting |
 | Hero Lake Water surface (main pass) | `4` | `45,000` | `6` | `75,000` | Multi-band lake mesh denser near shore |
 | 6 Maintenance Robots + 2–4 Flyers + Rain Particles | `13` | `42,000` | `18` | `68,000` | 1 instanced GPU particle draw for rain + articulated robots |
-| **Main-Pass Subtotal** | **190** | **1,165,000** | **277** | **2,435,000** | **Within `≤1.2M` (Perf) and `≤2.5M` (Qual)** |
+| **Main-Pass Worst Frame** | **`≤ 190`** | **1,152,000** | **`≤ 277`** | **2,272,000** | **Within `≤1.2M` (Perf) and `≤2.5M` (Qual)**; see the note below, the rows do not peak together |
 | *Planar Reflection Pass (`REFLECTION_LAYER`, separate triangles)* | `22` | *~180,000 refl tris* | `36` | *~360,000 refl tris* | Simplified terrain + exterior shell + tree crowns/impostors only; reported separately |
 | *Shadow Map Cascades Pass (depth-only, separate triangles)* | `38` | *~320,000 shadow tris* | `82` | *~700,000 shadow tris* | Opaque casters only; far cascades cached; reported separately |
 | **TOTAL DRAW CALLS (All Passes)** | **250** | — | **395** | — | **Within `≤250` (Perf) and `≤400` (Qual)** |
+
+**Phase 4 note.** Forest and building never peak in the same frame, so the ceilings are checked for two worst frames (terrain at its measured `282 K` / `377 K`):
+
+| Worst frame | Performance | Quality |
+|---|---:|---:|
+| Inside dense forest: sky, terrain, dwellings, trees `500 K` / `1,000 K`, undergrowth `200 K` / `480 K`, water, robots | `1,152 K` | `2,152 K` |
+| At the main building: sky, terrain, building `280 K` / `620 K`, dwellings, forest and undergrowth together `400 K` / `980 K`, water, robots | `1,132 K` | `2,272 K` |
+
+`tests/forest-load.test.ts` runs the real culling code over the ten fixed views, 350 poses in the forest and 48 around the building site and fails when a share is exceeded. Measured maxima: dense forest trees `404 K` / `785 K`, undergrowth `116 K` / `302 K`; at the building `223 K` / `607 K` for both together.
 
 ---
 

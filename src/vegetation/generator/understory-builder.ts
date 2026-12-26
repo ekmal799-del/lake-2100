@@ -154,7 +154,7 @@ function reed(g: Growth): void {
   const { rng, near, individual } = g;
   const stems = near ? 10 : 5;
   for (let i = 0; i < stems; i += 1) {
-    const column = [0, 1, 3, 0, 1, 2, 0, 3, 1, 0][(i + individual * 3) % 10] as number;
+    const column = [0, 3, 0, 1, 0, 3, 0, 2, 3, 0][(i + individual * 3) % 10] as number;
     const length = between(rng, 1.85, 2.6) * (column === 3 ? 0.8 : 1);
     const wide = near ? 1 : 2;
     g.put(
@@ -205,9 +205,9 @@ function moss(g: Growth): void {
 
 const GROW: Record<UnderstoryKind, (g: Growth) => void> = {
   meadow: (g) =>
-    tussock(g, { blades: 34, length: [0.24, 0.56], width: [0.014, 0.026], droop: [0.2, 0.55], heads: [4, 1, 6, 0][g.individual] as number, clumps: [0, 3, 0, 2], clumpSize: 0.44, spread: 0.24 }),
+    tussock(g, { blades: 34, length: [0.24, 0.56], width: [0.009, 0.018], droop: [0.2, 0.55], heads: [4, 1, 6, 0][g.individual] as number, clumps: [0, 3, 0, 2], clumpSize: 0.44, spread: 0.24 }),
   sedge: (g) =>
-    tussock(g, { blades: 34, length: [0.42, 0.86], width: [0.016, 0.03], droop: [0.4, 0.85], heads: [0, 3, 0, 2][g.individual] as number, clumps: [1, 1, 0], clumpSize: 0.62, spread: 0.2 }),
+    tussock(g, { blades: 34, length: [0.42, 0.86], width: [0.011, 0.021], droop: [0.4, 0.85], heads: [0, 3, 0, 2][g.individual] as number, clumps: [1, 1, 0], clumpSize: 0.62, spread: 0.2 }),
   fern,
   bilberry: (g) =>
     sprigs(g, { cell: g.individual === 3 ? 3 : 0, count: 10, small: 16, length: [0.28, 0.42], aspect: 0.95, spread: 0.3, rise: [0.75, 1.45] }),

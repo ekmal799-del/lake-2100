@@ -23,6 +23,7 @@ import { REFLECTION_LAYER } from '../config/types.ts';
 import type { DisposableRegistry } from '../core/lifecycle.ts';
 import { createPrng } from '../core/math.ts';
 import { evalUnderwaterCaustics } from '../water/water-waves.ts';
+import { GroundNodeMaterial } from './ground-node-material.ts';
 import type { TerrainHeightfield } from './terrain-height.ts';
 import type { TerrainGroundTextureArrays } from './terrain-material.ts';
 
@@ -125,7 +126,7 @@ export function buildAlpineShoreRocks(
   const uRainWetness = uniform(0.0);
 
   const rockMat = disposables.track(
-    new THREE.MeshStandardNodeMaterial({ roughness: 0.86, metalness: 0.0 }),
+    new GroundNodeMaterial({ roughness: 0.86, metalness: 0.0 }),
   );
   rockMat.name = 'Lake2100 / ShorelineGraniteBoulder';
 
@@ -170,7 +171,7 @@ export function buildAlpineShoreRocks(
 
   // Subtle dark olive-mineral waterline patina strictly around Y = -0.10 .. +0.22 m
   const waterlinePatina = smoothstep(float(0.26), float(0.02), abs(y.sub(0.04))).mul(0.24);
-  const rockColor = mix(albedoTex.mul(vec3(0.64, 0.65, 0.66)), vec3(0.12, 0.15, 0.12), waterlinePatina);
+  const rockColor = mix(albedoTex.mul(vec3(0.7, 0.67, 0.61)), vec3(0.12, 0.15, 0.12), waterlinePatina);
   const dryToWet = mix(float(1.0), float(0.48), totalWet);
   const submergeTint = mix(float(1.0), float(0.74), submergedMask);
   const topMoss = smoothstep(float(0.58), float(0.92), normalWorld.y)
@@ -186,6 +187,9 @@ export function buildAlpineShoreRocks(
   const dryRough = clamp(ormTex.g, float(0.62), float(0.95));
   const emergentRough = mix(dryRough, float(0.34), totalWet);
   rockMat.roughnessNode = mix(emergentRough, float(0.82), submergedMask);
+
+  // Weathered, lichen-grown granite is far from polished; only its wet band mirrors the sky
+  rockMat.reflectanceNode = mix(float(0.4), float(1.0), totalWet);
 
   // Delicate sunlit caustics dancing across near submerged boulders (faded smoothly by 30 m)
   const rockCamDist = length(positionWorld.sub(cameraPosition));
