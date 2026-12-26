@@ -13,6 +13,22 @@ export interface StressBudgetTargets {
   readonly foliageClusterCount: number;
 }
 
+export interface VegetationConfig {
+  /** Distances in metres (for a 22 m tree) at which geometry steps down; beyond the last: impostors. */
+  readonly treeLodDistances: readonly [number, number, number];
+  /** Reflected trees use the coarsest geometry up to here and impostors beyond. */
+  readonly reflectionGeometryDistance: number;
+  /** Casters use the second and third detail level up to these distances, cards facing the light beyond. */
+  readonly shadowGeometryDistances: readonly [number, number];
+  readonly deadwoodDistance: number;
+  /** Undergrowth: single blades and leaves up to here, clumps up to `plantDistance`. */
+  readonly bladeDistance: number;
+  readonly plantDistance: number;
+  /** Plants per square metre of the richest ground. */
+  readonly bladeDensity: number;
+  readonly clumpDensity: number;
+}
+
 export interface GraphicsModeConfig {
   readonly id: GraphicsModeId;
   readonly labelAr: string;
@@ -32,6 +48,7 @@ export interface GraphicsModeConfig {
   readonly rippleSimSize: 256 | 512;
   readonly rippleWorldSpanM: number;
   readonly shadowUpdateIntervalFrames: number;
+  readonly vegetation: VegetationConfig;
   readonly stressTargets: StressBudgetTargets;
 }
 
@@ -71,4 +88,8 @@ export const WORLD_CONSTANTS: WorldConstants = {
 };
 
 export const REFLECTION_LAYER = 1;
+/** Metres of casters kept between the light and the slice of view a cascade covers. */
+export const SHADOW_CASTER_MARGIN = 95;
+/** Layers SHADOW_LAYER_BASE + n hold shadow-only casters of cascade n. */
+export const SHADOW_LAYER_BASE = 10;
 export const MAIN_LAYER = 0;

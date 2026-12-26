@@ -79,6 +79,7 @@ export async function createTerrainMaterial(
   renderer: THREE.WebGPURenderer,
   baseUrl: string,
   heightShadowConfig: HeightfieldShadowConfig | null = null,
+  canopyTexture: THREE.Texture | null = null,
 ): Promise<TerrainMaterialBundle> {
   const loader = new KTX2Loader();
   loader.setTranscoderPath(`${baseUrl}libs/basis/`);
@@ -331,7 +332,11 @@ export async function createTerrainMaterial(
   const microAo = o0.r.mul(w0).add(o1.r.mul(w1)).add(o2.r.mul(w2)).add(o3.r.mul(w3)).add(o4.r.mul(w4));
   // Occlusion only dims ambient light in reality; low floors here would sink sunlit slopes into the haze
   const cavityAo = mix(float(0.4), float(1.0), splat.a);
-  const totalAo = mix(float(0.6), float(1.0), microAo).mul(cavityAo);
+  // Crowns overhead take away most of the sky; near the eye the sun patches come from the shadow maps,
+  // beyond their range the same map stands in for the missing tree shadows
+  const canopy = canopyTexture ? texture(canopyTexture, worldUv).r : float(0.0);
+  const canopyShade = float(1.0).sub(canopy.mul(mix(float(0.5), float(0.72), smoothstep(140.0, 300.0, camDist))));
+  const totalAo = mix(float(0.6), float(1.0), microAo).mul(cavityAo).mul(canopyShade);
 
   // During PlanarReflectionPass (shadowMap.enabled = false), apply fast 5-step heightfield
   // mountain shadows to reflected slopes so the lake reflects sunlit vs shaded valleys accurately.

@@ -57,7 +57,7 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
         runtimeCaching: [
           {
-            urlPattern: /\.(?:ktx2|bin|glb|ogg|webm|opus)$/i,
+            urlPattern: /\.(?:ktx2|bin|dat|glb|ogg|webm|opus)$/i,
             handler: 'CacheFirst',
             options: {
               cacheName: 'lake-2100-assets',

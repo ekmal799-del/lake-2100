@@ -166,6 +166,7 @@ async function bootstrap(): Promise<void> {
         await renderEngine.compileActiveScene();
         compiledLakeModes.add(mode);
       }
+      lakeWorld.warmUp(camera, () => renderEngine.renderFrame(true, activeShadowTelemetry, activeClipGroup));
     }
   };
 
@@ -388,6 +389,7 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  lakeWorld.update(clock.getElapsedSec(), true, camera, renderEngine.renderer);
   renderEngine.renderFrame(true, activeShadowTelemetry, activeClipGroup);
   loadingEl.classList.add('done');
   window.setTimeout(() => loadingEl.remove(), 400);

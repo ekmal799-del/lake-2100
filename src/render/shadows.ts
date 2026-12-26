@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
-import { vec4 } from 'three/tsl';
+import { varying, vec4 } from 'three/tsl';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
-import type { GraphicsModeConfig } from '../config/types.ts';
+import { MAIN_LAYER, SHADOW_CASTER_MARGIN, SHADOW_LAYER_BASE, type GraphicsModeConfig } from '../config/types.ts';
 import {
   buildHeightfieldShadowNode,
   type HeightfieldShadowConfig,
@@ -15,6 +15,13 @@ interface ShadowPassMetrics {
 interface ShadowNodeWithUpdate {
   updateShadow?: (frame: { renderer: THREE.WebGPURenderer }) => void;
   dispose?: () => void;
+}
+
+export type CascadeLight = THREE.Object3D & { readonly target: THREE.Object3D };
+
+interface CsmInitInput {
+  readonly camera: THREE.Camera;
+  readonly renderer: { readonly coordinateSystem: THREE.CoordinateSystem; readonly reversedDepthBuffer: boolean };
 }
 
 interface CsmInternalAccess {
@@ -31,9 +38,15 @@ interface CsmInternalAccess {
  * - Exact separate shadow-pass triangle & draw call telemetry
  */
 export class CachedCSMShadowNode extends CSMShadowNode {
+  /**
+   * Called for every cascade about to be redrawn, after its light has been placed and before its
+   * casters are collected, so shadow-only meshes can be culled against that cascade.
+   */
+  onCascadeRefresh: ((cascade: number, light: CascadeLight, camera: THREE.OrthographicCamera) => void) | null = null;
   private readonly cachedFromCascade: number;
   private readonly updateIntervalFrames: number;
   private readonly heightShadowConfig: HeightfieldShadowConfig | null;
+  private readonly mapSizes: readonly number[];
   private readonly lastCamPos = new THREE.Vector3(Infinity, Infinity, Infinity);
   private readonly lastLightDir = new THREE.Vector3();
   private readonly tmpLightDir = new THREE.Vector3();
@@ -52,27 +65,36 @@ export class CachedCSMShadowNode extends CSMShadowNode {
       maxFar: config.csmMaxFar,
       mode: 'practical',
       // Tighter lightMargin when heightfield raymarching handles distant hills -> sharper near CSM texels
-      lightMargin: heightShadowConfig ? 95 : 260,
+      lightMargin: heightShadowConfig ? SHADOW_CASTER_MARGIN : 260,
     });
     this.fade = true;
     this.cachedFromCascade = config.csmCachedFromCascade;
     this.updateIntervalFrames = config.shadowUpdateIntervalFrames;
     this.heightShadowConfig = heightShadowConfig;
+    this.mapSizes = config.csmMapSizes;
+  }
 
-    // Configure per-cascade map sizes & caching policy
-    for (let i = 0; i < this.lights.length; i += 1) {
-      const lwLight = this.lights[i];
-      const shadow = lwLight?.shadow;
-      if (!shadow) continue;
-      const mapSize = config.csmMapSizes[i] ?? 1024;
+  /**
+   * CSMShadowNode creates its cascade lights here, on the first build, and not in its constructor
+   * (CSMShadowNode.js:158, verified in 0.188.0); per-cascade settings must be applied afterwards.
+   */
+  _init(builder: CsmInitInput): void {
+    (CSMShadowNode.prototype as unknown as { _init(b: CsmInitInput): void })._init.call(this, builder);
+    this.lights.forEach((lwLight, i) => {
+      const shadow = lwLight.shadow;
+      if (!shadow) return;
+      const mapSize = this.mapSizes[i] ?? 1024;
       shadow.mapSize.set(mapSize, mapSize);
-      shadow.bias = -0.0004;
-      shadow.normalBias = 0.03;
-      shadow.camera.near = 1;
-      shadow.camera.far = heightShadowConfig ? 380 : 650;
+      const camera = shadow.camera as THREE.OrthographicCamera;
+      camera.near = 1;
+      camera.far = this.heightShadowConfig ? 380 : 650;
+      camera.updateProjectionMatrix();
       shadow.autoUpdate = i < this.cachedFromCascade;
       shadow.needsUpdate = true;
-    }
+      // ShadowNode keeps the camera's own mask as soon as a layer above 0 is set
+      camera.layers.set(MAIN_LAYER);
+      camera.layers.enable(SHADOW_LAYER_BASE + i);
+    });
   }
 
   markDirty(): void {
@@ -93,7 +115,10 @@ export class CachedCSMShadowNode extends CSMShadowNode {
     this.instrumentShadowNodes();
     if (result && this.heightShadowConfig) {
       const csmVec = result as unknown as THREE.Node<'vec4'>;
-      const terrainShadow = buildHeightfieldShadowNode(this.heightShadowConfig, false);
+      const { material } = builder as unknown as { material: { terrainShadeInVertexStage?: boolean } };
+      const terrainShadow = material.terrainShadeInVertexStage
+        ? varying(buildHeightfieldShadowNode(this.heightShadowConfig, true))
+        : buildHeightfieldShadowNode(this.heightShadowConfig, false);
       return vec4(csmVec.rgb.mul(terrainShadow), csmVec.a);
     }
     return result;
@@ -173,6 +198,14 @@ export class CachedCSMShadowNode extends CSMShadowNode {
           lw.target.updateMatrixWorld();
         }
         shadow.needsUpdate = false;
+      }
+    }
+    if (this.onCascadeRefresh) {
+      for (let i = 0; i < this.lights.length; i += 1) {
+        const lw = this.lights[i];
+        if (lw?.shadow && (i < this.cachedFromCascade || refreshCached)) {
+          this.onCascadeRefresh(i, lw as unknown as CascadeLight, lw.shadow.camera as THREE.OrthographicCamera);
+        }
       }
     }
     return res;

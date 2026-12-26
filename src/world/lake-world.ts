@@ -10,6 +10,7 @@ import type { HeightfieldShadowConfig } from '../render/heightfield-shadow.ts';
 import { CachedCSMShadowNode } from '../render/shadows.ts';
 import { AtmosphereSystem } from '../sky-weather/sky.ts';
 import type { AtmosphereLightingState } from '../sky-weather/solar.ts';
+import { buildForestColliders, createCanopyTexture, Forest, loadForestLayout } from '../vegetation/forest.ts';
 import { createLakeSurface } from '../water/lake-surface.ts';
 import { LakeRippleSimulation } from '../water/ripple-sim.ts';
 import { buildWestShoreBoardwalk } from './boardwalk.ts';
@@ -30,6 +31,7 @@ export interface LakeWorldHandle {
   readonly atmosphere: AtmosphereSystem;
   readonly wind: WindField;
   readonly rippleSim: LakeRippleSimulation;
+  readonly forest: Forest;
   readonly shadowNode: CachedCSMShadowNode;
   readonly reflectionClipGroup: THREE.ClippingGroup;
   readonly sunLight: THREE.DirectionalLight;
@@ -42,6 +44,8 @@ export interface LakeWorldHandle {
     forceBakeEnv?: boolean,
   ): AtmosphereLightingState;
   rebuildForMode(config: GraphicsModeConfig, renderer: THREE.WebGPURenderer): void;
+  /** Builds every pipeline of the current mode by rendering one hidden frame. */
+  warmUp(camera: THREE.Camera, render: () => void): void;
   update(
     elapsedSec: number,
     frozen: boolean,
@@ -136,7 +140,8 @@ export async function createLakeWorld(
   const disposables = new DisposableRegistry();
   const scene = new THREE.Scene();
 
-  const heightfield = await TerrainHeightfield.load();
+  const [heightfield, forestLayout] = await Promise.all([TerrainHeightfield.load(), loadForestLayout()]);
+  const canopyTexture = disposables.track(createCanopyTexture(forestLayout));
   const gpuHeightTex = disposables.track(heightfield.createGpuHeightTexture(512));
   const uShadowKeyDir = uniform(new THREE.Vector3(0.6, 0.35, -0.7));
   const uHeightShadowStrength = uniform(1.0);
@@ -146,8 +151,13 @@ export async function createLakeWorld(
     uStrength: uHeightShadowStrength,
   };
 
-  const terrainMatBundle = await createTerrainMaterial(renderer, baseUrl, heightShadowConfig);
+  const terrainMatBundle = await createTerrainMaterial(renderer, baseUrl, heightShadowConfig, canopyTexture);
   disposables.track(terrainMatBundle);
+
+  const forest = disposables.track(
+    await Forest.load(renderer, baseUrl, forestLayout, heightfield, initialConfig.vegetation),
+  );
+  scene.add(forest.group);
 
   // Reflection clipping group: disabled in main pass (zero Discard/clip overhead on Adreno Early-Z),
   // enabled strictly in PlanarReflectionPass using WebGPU hardware clip-distances.
@@ -176,6 +186,8 @@ export async function createLakeWorld(
     scene.add(light);
     scene.add(light.target);
     const csm = new CachedCSMShadowNode(light, cfg, heightShadowConfig);
+    csm.onCascadeRefresh = (cascade, cascadeLight, camera) =>
+      forest.updateShadowCascade(cascade, { light: cascadeLight, camera });
     light.shadow.shadowNode = csm;
     return { light, csm };
   };
@@ -252,6 +264,10 @@ export async function createLakeWorld(
   );
   reflectionClipGroup.add(shoreRocks.group);
 
+  for (const geometry of buildForestColliders(forestLayout, heightfield, 250)) {
+    colliderGeoms.push(disposables.track(geometry));
+  }
+
   const { geometry: colliderGeom, bvh } = buildStaticColliderBvh(colliderGeoms);
   const collider = new CapsuleCollider(bvh, colliderGeom);
 
@@ -289,6 +305,7 @@ export async function createLakeWorld(
     atmosphere,
     wind,
     rippleSim,
+    forest,
     get shadowNode() {
       return shadowNode;
     },
@@ -318,6 +335,7 @@ export async function createLakeWorld(
       );
       wind.setWeather(weather, forceBakeEnv);
       uShadowKeyDir.value.set(st.keyDirection.x, st.keyDirection.y, st.keyDirection.z).normalize();
+      forest.uniforms.keyDir.value.copy(uShadowKeyDir.value);
       const keyAlt = st.celestial.isNightKeyLight
         ? st.celestial.moonAltitudeDeg
         : st.celestial.sunAltitudeDeg;
@@ -359,6 +377,7 @@ export async function createLakeWorld(
       const next = createKeyLightWithCsm(config);
       sunLight = next.light;
       shadowNode = next.csm;
+      forest.setConfig(config.vegetation);
 
       if (rippleSim.rebuildForMode(config)) {
         lakeWater.syncRippleTexture(rippleSim.getOutputTexture());
@@ -369,6 +388,10 @@ export async function createLakeWorld(
       sunLight.color.setRGB(st.keyColor.r, st.keyColor.g, st.keyColor.b);
       sunLight.intensity = st.keyIntensity;
       rend.toneMappingExposure = st.exposure;
+    },
+    warmUp(camera: THREE.Camera, render: () => void) {
+      forest.warmUp(camera, wind.getState(), render);
+      shadowNode.markDirty();
     },
     update(
       elapsedSec: number,
@@ -399,6 +422,7 @@ export async function createLakeWorld(
       rippleSim.step(rend, camera.position, windState.rainIntensity, dtSec, frozen);
       lakeWater.updateSimulationUniforms(elapsedSec, prevTime, windState);
       if (!frozen) syncWaterOpticsToMaterials(elapsedSec);
+      forest.update(camera, windState, elapsedSec, frozen);
       atmosphere.nightDomeMesh.position.copy(camera.position);
     },
     dispose() {

@@ -20,6 +20,16 @@ export const PERFORMANCE_CONFIG: GraphicsModeConfig = {
   rippleSimSize: 256,
   rippleWorldSpanM: 48,
   shadowUpdateIntervalFrames: 6,
+  vegetation: {
+    treeLodDistances: [14, 46, 115],
+    reflectionGeometryDistance: 46,
+    shadowGeometryDistances: [11, 34],
+    deadwoodDistance: 55,
+    bladeDistance: 11,
+    plantDistance: 45,
+    bladeDensity: 5,
+    clumpDensity: 1.1,
+  },
   stressTargets: {
     mainTriangles: 1_140_000,
     shadowTriangles: 300_000,
