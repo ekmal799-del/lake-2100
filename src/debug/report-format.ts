@@ -1,4 +1,5 @@
 import type { BenchmarkSceneKind, GraphicsModeId, OutputScaleOption } from '../config/types.ts';
+import { APP_PHASE } from '../config/version.ts';
 import type { GpuAdapterSummary } from '../core/gpu-check.ts';
 import type { PacingSnapshot } from '../core/frame-pacing.ts';
 import type { PassTimingsSnapshot } from '../render/gpu-timer.ts';
@@ -113,10 +114,10 @@ export function formatBenchmarkReport(payload: BenchmarkReportPayload): string {
   const lines: string[] = [];
   const headerTitle =
     payload.reportKind === 'synthetic-stress-benchmark'
-      ? 'LAKE 2100 — PHASE 1 SYNTHETIC STRESS BENCHMARK (BUDGET PROXY)'
+      ? `LAKE 2100 — PHASE ${APP_PHASE} SYNTHETIC STRESS BENCHMARK (BUDGET PROXY)`
       : payload.reportKind === 'endurance-10min'
-        ? 'LAKE 2100 — PHASE 1 10-MINUTE ENDURANCE REPORT'
-        : 'LAKE 2100 — PHASE 1 SIMPLE TERRAIN BENCHMARK';
+        ? `LAKE 2100 — PHASE ${APP_PHASE} 10-MINUTE ENDURANCE REPORT`
+        : `LAKE 2100 — PHASE ${APP_PHASE} SIMPLE TERRAIN BENCHMARK`;
 
   lines.push(`=== ${headerTitle} ===`);
   lines.push(`Timestamp: ${payload.timestampIso} | Build: ${payload.appVersion}`);

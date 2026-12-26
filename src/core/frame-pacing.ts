@@ -172,7 +172,7 @@ export class FramePacer {
   }
 
   /**
-   * Feeds measured frame time (GPU ms when available, otherwise wall frame delta ms)
+   * Feeds a load sample in ms (GPU timestamps, else FrameLoadEstimator; never the raw frame interval)
    * into the sustained-load hysteresis governor.
    */
   recordFrameLoad(frameMs: number, nowMs: number): void {

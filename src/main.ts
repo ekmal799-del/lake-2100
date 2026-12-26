@@ -1,12 +1,14 @@
 import './styles/app.css';
 import * as THREE from 'three/webgpu';
 import { PERFORMANCE_CONFIG } from './config/performance.ts';
+import { APP_PHASE, APP_VERSION } from './config/version.ts';
 import { QUALITY_CONFIG } from './config/quality.ts';
 import { WORLD_CONSTANTS, type BenchmarkSceneKind, type GraphicsModeConfig, type GraphicsModeId, type OutputScaleOption } from './config/types.ts';
 import { FixedClock } from './core/clock.ts';
 import { FramePacer } from './core/frame-pacing.ts';
 import { probeWebGpuSupport } from './core/gpu-check.ts';
 import { DrsController } from './render/drs.ts';
+import { FrameLoadEstimator } from './render/frame-load.ts';
 import { RenderEngine, type ShadowTelemetrySource } from './render/pipeline.ts';
 import { downloadDataUrlPng } from './render/swapchain-capture.ts';
 import { PlayerInput } from './player/input.ts';
@@ -21,7 +23,6 @@ import { LakeHud } from './ui/hud.ts';
 import { formatClockHours, type TimeSpeedMode } from './ui/time-controls.ts';
 import { registerQaDebugApi } from './debug/qa-api.ts';
 
-const APP_VERSION = '0.3.0-phase3';
 const getModeConfig = (mode: GraphicsModeId): GraphicsModeConfig => (mode === 'quality' ? QUALITY_CONFIG : PERFORMANCE_CONFIG);
 
 async function bootstrap(): Promise<void> {
@@ -72,6 +73,7 @@ async function bootstrap(): Promise<void> {
 
   const pacer = new FramePacer(currentMode);
   const drs = new DrsController(currentConfig);
+  const frameLoad = FrameLoadEstimator.forRenderer(renderEngine.renderer);
   if (activeViewId !== null || urlParams.freeze) drs.setLocked(true);
 
   loadStatus.textContent = 'جاري تحميل تضاريس البحيرة وخامات KTX2 والسماء...';
@@ -260,7 +262,7 @@ async function bootstrap(): Promise<void> {
           renderEngine.renderFrame(true, activeShadowTelemetry, activeClipGroup);
           void renderEngine.captureFramePngAsync().then((url) => {
             hud.setHiddenForCapture(false);
-            downloadDataUrlPng(url, `lake-2100-phase2-${Date.now()}.png`);
+            downloadDataUrlPng(url, `lake-2100-phase${APP_PHASE}-${Date.now()}.png`);
           }).catch((err: unknown) => {
             hud.setHiddenForCapture(false);
             errorPanel.report('PhotoCapture', String(err), true);
@@ -275,7 +277,7 @@ async function bootstrap(): Promise<void> {
         const [sx, sy, sz] = WORLD_CONSTANTS.startPosition;
         walker.teleport(sx, sy, sz, WORLD_CONSTANTS.startYawRad, WORLD_CONSTANTS.startPitchRad);
       },
-      onTriggerErrorPanelTest: () => errorPanel.report('manual-diagnostic-test', 'Phase 2 on-screen error panel verification test (not a real crash).', true),
+      onTriggerErrorPanelTest: () => errorPanel.report('manual-diagnostic-test', 'On-screen error panel verification test (not a real crash).', true),
     },
   );
   hudRef = hud;
@@ -434,6 +436,7 @@ async function bootstrap(): Promise<void> {
       renderEngine.reflectedSunPass.setWindState(lakeWorld.wind.getState());
     }
 
+    const renderStartMs = performance.now();
     renderEngine.renderFrame(true, activeShadowTelemetry, activeClipGroup, (gpuTotalMs) => {
       const newScale = drs.recordSample(gpuTotalMs, performance.now());
       if (newScale !== null) renderEngine.setResolutionScale(newScale);
@@ -442,9 +445,11 @@ async function bootstrap(): Promise<void> {
 
     const telemetry = renderEngine.getTelemetry();
     if (!telemetry.passTimings.timestampsAvailable) {
-      const newScale = drs.recordSample(presentDeltaMs, nowMs);
+      void frameLoad.trackFrame(renderStartMs);
+      const level = pacer.getActiveLevel();
+      const newScale = drs.recordSample(frameLoad.estimateMs(presentDeltaMs, level, currentConfig.maxGpuMs), nowMs);
       if (newScale !== null) renderEngine.setResolutionScale(newScale);
-      pacer.recordFrameLoad(presentDeltaMs, nowMs);
+      pacer.recordFrameLoad(frameLoad.estimateMs(presentDeltaMs, level, level.frameBudgetMs), nowMs);
     }
 
     if (benchRunner.isRunning()) {

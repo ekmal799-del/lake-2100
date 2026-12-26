@@ -68,7 +68,7 @@ export class DrsController {
   }
 
   /**
-   * Feeds a frame timing sample (GPU ms when timestamps are available, else frame ms).
+   * Feeds a load sample in ms (GPU timestamps, else FrameLoadEstimator; never the raw frame interval).
    * Returns the new resolution scale if a quantized step change occurred, otherwise null.
    */
   recordSample(frameMs: number, nowMs: number): number | null {

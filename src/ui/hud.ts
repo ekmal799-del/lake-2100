@@ -1,4 +1,5 @@
 import type { BenchmarkSceneKind, GraphicsModeId } from '../config/types.ts';
+import { APP_PHASE } from '../config/version.ts';
 import type { WeatherId } from '../debug/camera-views.ts';
 import type { StickVisualState } from '../player/input.ts';
 import { copyTextSafe } from './error-panel.ts';
@@ -146,7 +147,7 @@ export class LakeHud {
     const header = document.createElement('div');
     header.className = 'drawer-header';
     const h2 = document.createElement('h2');
-    h2.textContent = 'بحيرة 2100 — المرحلة 2';
+    h2.textContent = `بحيرة 2100 — المرحلة ${APP_PHASE}`;
     const closeDrawerBtn = document.createElement('button');
     closeDrawerBtn.type = 'button';
     closeDrawerBtn.setAttribute('aria-label', 'إغلاق القائمة');
